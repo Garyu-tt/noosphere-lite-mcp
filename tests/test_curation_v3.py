@@ -32,7 +32,7 @@ class CurationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         p=Path(self.tmp.name)
         self.v=MemoryVault(p/"a",p/"b",p/"key",allow_same_device=True)
-        self.v.init()
+        self.v.initialize()
         self.c=Curator(self.v)
 
     def add(self,kind="note",body="original important detail",title="project"):
