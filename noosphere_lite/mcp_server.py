@@ -21,6 +21,28 @@ def run(vault: MemoryVault):
     from .curation_v3 import Curator, AgentDesktops
     curator = Curator(vault, git_guard)
     desktops = AgentDesktops()
+    from .desktops_v3 import PersistentDesktops
+    persistent = PersistentDesktops(vault)
+
+    @app.tool()
+    def agent_desktop_view(passport: str) -> dict:
+        return persistent.view(passport)
+
+    @app.tool()
+    def agent_desktop_remember(passport: str, text: str, ttl: int = 600) -> dict:
+        return persistent.remember(passport, text, ttl)
+
+    @app.tool()
+    def agent_desktop_focus(passport: str, ids: list[str]) -> dict:
+        return persistent.focus(passport, ids)
+
+    @app.tool()
+    def agent_desktop_clear(passport: str) -> dict:
+        return persistent.clear(passport)
+
+    @app.tool()
+    def agent_desktop_propose(passport: str, entry_id: str, project: str, title: str, kind: str = 'observation') -> dict:
+        return persistent.proposal(passport, entry_id, project, title, kind)
 
     @app.tool()
     def memory_priority_inspect(memory_id: str) -> dict:
