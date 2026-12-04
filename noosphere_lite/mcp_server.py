@@ -18,6 +18,48 @@ def run(vault: MemoryVault):
     evidence = EvidenceGate(vault, git_guard=git_guard)
     briefings = MemoryBriefings(vault, git_guard=git_guard)
 
+    from .curation_v3 import Curator, AgentDesktops
+    curator = Curator(vault, git_guard)
+    desktops = AgentDesktops()
+
+    @app.tool()
+    def memory_priority_inspect(memory_id: str) -> dict:
+        return curator.inspect(memory_id)
+
+    @app.tool()
+    def memory_priority_mark(memory_id: str, level: int, reason: str, expected_fingerprint: str) -> dict:
+        return curator.mark(memory_id, level, reason, expected_fingerprint)
+
+    @app.tool()
+    def memory_compress(memory_id: str, extract: str, expected_fingerprint: str) -> dict:
+        return curator.compress(memory_id, extract, expected_fingerprint)
+
+    @app.tool()
+    def memory_curated_context(query: str, project: str, max_bytes: int = 8000, system: str | None = None) -> dict:
+        """Bounded, priority-ranked unreviewed memory; project is a filter, not an ACL."""
+        return curator.context(query, project, max_bytes, system)
+
+    @app.tool()
+    def desktop_open(agent: str, ttl: int = 3600) -> dict:
+        """Create a process-local desktop and keep the returned passport private."""
+        return desktops.open(agent, ttl)
+
+    @app.tool()
+    def desktop_remember(passport: str, text: str, ttl: int = 600) -> dict:
+        return desktops.remember(passport, text, ttl)
+
+    @app.tool()
+    def desktop_focus(passport: str, ids: list[str]) -> dict:
+        return desktops.focus(passport, ids)
+
+    @app.tool()
+    def desktop_view(passport: str) -> dict:
+        return desktops.view(passport)
+
+    @app.tool()
+    def desktop_clear(passport: str) -> dict:
+        return desktops.clear(passport)
+
     @app.tool()
     def memory_add(title: str, body: str, tags: list[str] | None = None,
                    kind: str = "note", source: str = "",
