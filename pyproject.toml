@@ -12,6 +12,7 @@ requires-python = ">=3.11"
 dependencies = ["cryptography>=42,<47", "mcp>=1.9,<3"]
 
 [project.optional-dependencies]
+cloud = ["boto3>=1.36,<2"]
 test = ["pytest>=8,<10"]
 
 [tool.setuptools.packages.find]
