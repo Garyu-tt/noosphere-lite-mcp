@@ -194,7 +194,10 @@ class MemoryVault:
     @staticmethod
     def _apply(nodes: dict, links: dict, event: dict):
         op = event.get("op")
-        if op == "put":
+        if op in ("curation_priority", "curation_extract"):
+            from .curation_v3 import apply_event
+            apply_event(nodes, event)
+        elif op == "put":
             data = event["node"]
             nodes[data["id"]] = data
         elif op == "link":
