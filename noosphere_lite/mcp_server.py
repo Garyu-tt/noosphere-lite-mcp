@@ -44,6 +44,36 @@ def run(vault: MemoryVault):
     def agent_desktop_propose(passport: str, entry_id: str, project: str, title: str, kind: str = 'observation') -> dict:
         return persistent.proposal(passport, entry_id, project, title, kind)
 
+    # Optional, explicit owner configuration. No external storage by default.
+    import os
+    from .cold_index_v3 import ColdIndex, DirectoryObjects, S3Objects
+    cold_dir = os.environ.get("NSL_COLD_DIR")
+    cold_bucket = os.environ.get("NSL_COLD_S3_BUCKET")
+    if cold_dir and cold_bucket:
+        raise RuntimeError("configure exactly one cold storage backend")
+    cold = None
+    if cold_dir:
+        cold = ColdIndex(vault, DirectoryObjects(cold_dir))
+    elif cold_bucket:
+        import boto3
+        cold = ColdIndex(vault, S3Objects(boto3.client("s3"), cold_bucket,
+                         os.environ.get("NSL_COLD_S3_PREFIX", "noosphere-v3")))
+    if cold is not None:
+        @app.tool()
+        def cold_store(project: str, title: str, body: str, priority: int = 3, source: str = "") -> dict:
+            """Explicitly archive text to configured encrypted object storage."""
+            return cold.store(project, title, body, priority, source)
+
+        @app.tool()
+        def cold_search(project: str, query: str = "", limit: int = 20, max_bytes: int = 8000) -> dict:
+            """Search local metadata only; no remote object reads."""
+            return cold.search(project, query, limit, max_bytes)
+
+        @app.tool()
+        def cold_fetch(project: str, record_id: str, offset: int = 0, max_bytes: int = 16000) -> dict:
+            """Retrieve an authenticated bounded page of an archived object."""
+            return cold.fetch(project, record_id, offset, max_bytes)
+
     @app.tool()
     def memory_priority_inspect(memory_id: str) -> dict:
         return curator.inspect(memory_id)
