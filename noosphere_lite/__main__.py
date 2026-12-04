@@ -14,12 +14,13 @@ def config():
 
 def main():
     parser = argparse.ArgumentParser(description="Noosphere Lite MCP local encrypted memory")
-    parser.add_argument("command", choices=["init", "status", "mcp"])
+    parser.add_argument("command", choices=["init", "status", "mcp", "agent-provision", "agent-rotate", "agent-revoke"])
     parser.add_argument("--primary", type=Path)
     parser.add_argument("--mirror", type=Path)
     parser.add_argument("--key-file", type=Path)
     parser.add_argument("--development-same-device", action="store_true",
                         help="INSECURE FOR RESILIENCE: bypass independent-filesystem requirement")
+    parser.add_argument("--agent")
     args = parser.parse_args()
     env_primary, env_mirror, env_key = config()
     store = MemoryVault(args.primary or env_primary,
@@ -33,6 +34,14 @@ def main():
             print("Initialized two AES-256-GCM journals. Back up the key OFFLINE.")
         elif args.command == "status":
             print(store.status())
+        elif args.command.startswith("agent-"):
+            import json
+            from .desktops_v3 import PersistentDesktops
+            if not args.agent:
+                raise VaultError("--agent required")
+            desktops = PersistentDesktops(store)
+            result = desktops.revoke(args.agent) if args.command == "agent-revoke" else desktops.provision(args.agent, rotate=args.command == "agent-rotate")
+            print(json.dumps(result))
         else:
             from .mcp_server import run
             run(store)

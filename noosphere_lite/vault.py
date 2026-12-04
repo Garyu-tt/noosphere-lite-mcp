@@ -194,7 +194,10 @@ class MemoryVault:
     @staticmethod
     def _apply(nodes: dict, links: dict, event: dict):
         op = event.get("op")
-        if op == "put":
+        if op in ("curation_priority", "curation_extract"):
+            from .curation_v3 import apply_event
+            apply_event(nodes, event)
+        elif op == "put":
             data = event["node"]
             nodes[data["id"]] = data
         elif op == "link":
@@ -503,6 +506,7 @@ class MemoryVault:
                 start = valid_from if valid_from is not None else old.get("valid_from")
                 end = valid_to if valid_to is not None else old.get("valid_to")
                 updated["valid_from"], updated["valid_to"] = _bounds(start, end)
+            updated.pop("curation", None)
             updated.pop("stale_reason", None)
             updated.pop("stale_at", None)
             if title is not None:

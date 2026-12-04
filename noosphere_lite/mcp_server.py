@@ -18,6 +18,100 @@ def run(vault: MemoryVault):
     evidence = EvidenceGate(vault, git_guard=git_guard)
     briefings = MemoryBriefings(vault, git_guard=git_guard)
 
+    from .curation_v3 import Curator, AgentDesktops
+    curator = Curator(vault, git_guard)
+    desktops = AgentDesktops()
+    from .desktops_v3 import PersistentDesktops
+    persistent = PersistentDesktops(vault)
+
+    @app.tool()
+    def agent_desktop_view(passport: str) -> dict:
+        return persistent.view(passport)
+
+    @app.tool()
+    def agent_desktop_remember(passport: str, text: str, ttl: int = 600) -> dict:
+        return persistent.remember(passport, text, ttl)
+
+    @app.tool()
+    def agent_desktop_focus(passport: str, ids: list[str]) -> dict:
+        return persistent.focus(passport, ids)
+
+    @app.tool()
+    def agent_desktop_clear(passport: str) -> dict:
+        return persistent.clear(passport)
+
+    @app.tool()
+    def agent_desktop_propose(passport: str, entry_id: str, project: str, title: str, kind: str = 'observation') -> dict:
+        return persistent.proposal(passport, entry_id, project, title, kind)
+
+    # Optional, explicit owner configuration. No external storage by default.
+    import os
+    from .cold_index_v3 import ColdIndex, DirectoryObjects, S3Objects
+    cold_dir = os.environ.get("NSL_COLD_DIR")
+    cold_bucket = os.environ.get("NSL_COLD_S3_BUCKET")
+    if cold_dir and cold_bucket:
+        raise RuntimeError("configure exactly one cold storage backend")
+    cold = None
+    if cold_dir:
+        cold = ColdIndex(vault, DirectoryObjects(cold_dir))
+    elif cold_bucket:
+        import boto3
+        cold = ColdIndex(vault, S3Objects(boto3.client("s3"), cold_bucket,
+                         os.environ.get("NSL_COLD_S3_PREFIX", "noosphere-v3")))
+    if cold is not None:
+        @app.tool()
+        def cold_store(project: str, title: str, body: str, priority: int = 3, source: str = "") -> dict:
+            """Explicitly archive text to configured encrypted object storage."""
+            return cold.store(project, title, body, priority, source)
+
+        @app.tool()
+        def cold_search(project: str, query: str = "", limit: int = 20, max_bytes: int = 8000) -> dict:
+            """Search local metadata only; no remote object reads."""
+            return cold.search(project, query, limit, max_bytes)
+
+        @app.tool()
+        def cold_fetch(project: str, record_id: str, offset: int = 0, max_bytes: int = 16000) -> dict:
+            """Retrieve an authenticated bounded page of an archived object."""
+            return cold.fetch(project, record_id, offset, max_bytes)
+
+    @app.tool()
+    def memory_priority_inspect(memory_id: str) -> dict:
+        return curator.inspect(memory_id)
+
+    @app.tool()
+    def memory_priority_mark(memory_id: str, level: int, reason: str, expected_fingerprint: str) -> dict:
+        return curator.mark(memory_id, level, reason, expected_fingerprint)
+
+    @app.tool()
+    def memory_compress(memory_id: str, extract: str, expected_fingerprint: str) -> dict:
+        return curator.compress(memory_id, extract, expected_fingerprint)
+
+    @app.tool()
+    def memory_curated_context(query: str, project: str, max_bytes: int = 8000, system: str | None = None) -> dict:
+        """Bounded, priority-ranked unreviewed memory; project is a filter, not an ACL."""
+        return curator.context(query, project, max_bytes, system)
+
+    @app.tool()
+    def desktop_open(agent: str, ttl: int = 3600) -> dict:
+        """Create a process-local desktop and keep the returned passport private."""
+        return desktops.open(agent, ttl)
+
+    @app.tool()
+    def desktop_remember(passport: str, text: str, ttl: int = 600) -> dict:
+        return desktops.remember(passport, text, ttl)
+
+    @app.tool()
+    def desktop_focus(passport: str, ids: list[str]) -> dict:
+        return desktops.focus(passport, ids)
+
+    @app.tool()
+    def desktop_view(passport: str) -> dict:
+        return desktops.view(passport)
+
+    @app.tool()
+    def desktop_clear(passport: str) -> dict:
+        return desktops.clear(passport)
+
     @app.tool()
     def memory_add(title: str, body: str, tags: list[str] | None = None,
                    kind: str = "note", source: str = "",
@@ -80,7 +174,7 @@ def run(vault: MemoryVault):
                                        max_chars: int = 10000) -> dict:
         """Strict source-matched context without unreviewed memories or inferred truth."""
         return trust_context(vault, evidence, query, max_chars,
-                             source_grounded_only=True, scope=scope, as_of=as_of)
+                             source_grounded_only=True, scope=scope, as_of=as_of, git_guard=git_guard)
 
     @app.tool()
     def memory_git_anchor(memory_id: str, repo_alias: str, relative_path: str) -> dict:
