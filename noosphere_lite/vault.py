@@ -506,6 +506,7 @@ class MemoryVault:
                 start = valid_from if valid_from is not None else old.get("valid_from")
                 end = valid_to if valid_to is not None else old.get("valid_to")
                 updated["valid_from"], updated["valid_to"] = _bounds(start, end)
+            updated.pop("curation", None)
             updated.pop("stale_reason", None)
             updated.pop("stale_at", None)
             if title is not None:
