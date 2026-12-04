@@ -122,7 +122,7 @@ def run(vault: MemoryVault):
                                        max_chars: int = 10000) -> dict:
         """Strict source-matched context without unreviewed memories or inferred truth."""
         return trust_context(vault, evidence, query, max_chars,
-                             source_grounded_only=True, scope=scope, as_of=as_of)
+                             source_grounded_only=True, scope=scope, as_of=as_of, git_guard=git_guard)
 
     @app.tool()
     def memory_git_anchor(memory_id: str, repo_alias: str, relative_path: str) -> dict:
