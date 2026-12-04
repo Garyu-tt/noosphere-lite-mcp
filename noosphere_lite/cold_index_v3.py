@@ -151,9 +151,15 @@ class ColdIndex:
                     out["records"].pop();out["omitted"]+=1
             return out
 
-    def fetch(self,project,record_id):
+    def fetch(self,project,record_id,offset=0,max_bytes=16000):
+        if type(offset) is not int or offset<0 or type(max_bytes) is not int or not 1<=max_bytes<=40000:
+            raise VaultError("invalid read bounds")
         with self.vault._lock():
             row=self._load().get(_id(record_id))
             if row is None or row["project"]!=project: raise VaultError("record not found")
             raw=self._read(project,row["object_id"])
-            return {**row,"body":raw.decode()}
+            # Offsets are bytes; base64 preserves exact data across UTF-8 boundaries.
+            import base64
+            part=raw[offset:offset+max_bytes]
+            return {**row,"offset":offset,"data_base64":base64.b64encode(part).decode(),
+                    "next_offset":offset+len(part) if offset+len(part)<len(raw) else None}
