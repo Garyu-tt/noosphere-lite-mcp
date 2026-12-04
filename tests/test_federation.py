@@ -2,7 +2,7 @@
 import sqlite3
 import unittest
 
-from federation import import_live, import_semantic, stable_id, explain_candidate
+from noosphere_lite.federation import import_live, import_semantic, stable_id, explain_candidate
 
 class FederationTests(unittest.TestCase):
     def setUp(self):
