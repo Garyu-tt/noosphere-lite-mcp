@@ -26,3 +26,12 @@ Agent passports are random process-local bearer capabilities, not durable identi
 - Separate simulation telemetry and its retention from knowledge; private SQLite migration is not implemented here.
 - Migrate default retrieval only after compatibility tests and document rollback. Old NLV1 readers cannot replay new curation events.
 - Run full CI and load tests; only then set release metadata to 3.0.0.
+
+## R02 — durable agent desktops
+Use local operator CLI: `python -m noosphere_lite agent-provision --agent worker-01`.
+Rotation invalidates the old bearer, revocation clears the workspace. Persistent desktops are encrypted atomic snapshots, not journal events; expiry and capacity are enforced on access. MCP offers read/remember/focus/clear and a read-only consolidation proposal. No automatic publication. Shared stdio vault is still owner-trusted; a separate per-agent server/ACL is required for adversarial tenants.
+
+## R03 — hot index / cold objects
+Optional `NSL_COLD_DIR` (private directory or mounted storage) or `NSL_COLD_S3_BUCKET` with `pip install -e '.[cloud]'`; standard SDK credentials configured by the operator. No default provider or automatic upload. The encrypted local index retains title, project, priority, source label, object ID and bytes, not bodies. Object IDs are keyed content hashes scoped by project; identical content has one encrypted object, with separate provenance records. Upload is confirmed by authenticated readback before publishing its pointer. Search works with the object backend offline. P4 hidden by default; explicit fetch uses bounded byte pages. Objects <=8 MiB; page requests authenticate the whole object currently, so range-efficient chunking is a later gate. S3 conditional PUT compatibility must be verified with the chosen provider.
+
+Cold metadata and desktop state currently live on the primary only; back up their encrypted snapshots and the key. A 16 MiB cold index is a prototype cap, not a scalable segmented index. Whole-index rewrites and remote operations under the vault lock must be replaced with bounded transactional segments and independent locks for production. Legacy journal, full semantic dedup, replication, archive migration and actual remote cloud verification remain open. No existing documents are removed.
