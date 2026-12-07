@@ -31,3 +31,37 @@ def test_activation():
     assert result["matches"][2]["activation"]==0.44
     assert len(activate(vault,"a",depth=0)["matches"])==1
     with pytest.raises(VaultError):activate(vault,"d")
+
+
+def test_focus_outside_projection():
+    from noosphere_lite.association_v3 import activate,focus
+    nodes={f"a{i:05}":dict(id=f"a{i:05}",title="irrelevant",kind="note",status="current") for i in range(10001)}
+    for i in ("z-seed","z-target"):
+        nodes[i]=dict(id=i,title=i,kind="note",status="current",body="private")
+    state=SimpleNamespace(nodes=nodes,links={("z-seed","z-target","supports"):None},seq=99)
+    vault=SimpleNamespace(_snapshot=lambda:state)
+    assert "z-seed" not in {n["id"] for n in project(vault,limit=10000)["nodes"]}
+    out=focus(vault,"z-seed")
+    assert out["revision"]==99 and out["recall"]["matches"][1]["activation"]==.8
+    assert len(out["nodes"])==2 and all("body" not in n for n in out["nodes"])
+    assert out["recall"]["matches"][1]["path"]==[{"from":"z-seed","to":"z-target","relation":"supports","reverse":False}]
+
+def test_focus_hop_budget_and_stale():
+    from noosphere_lite.association_v3 import activate
+    nodes={i:dict(id=i,title=i,kind="note",status="current") for i in "abcde"}
+    nodes["e"]["status"]="stale"
+    links={("a","b","related"):None,("a","c","supports"):None,("c","b","supports"):None,
+           ("b","d","supports"):None,("b","e","supports"):None}
+    state=SimpleNamespace(nodes=nodes,links=links,seq=1)
+    vault=SimpleNamespace(_snapshot=lambda:state)
+    hits={m["id"]:m for m in activate(vault,"a",depth=2)["matches"]}
+    assert hits["b"]["activation"]==.64 and hits["d"]["activation"]==.44
+    assert "e" not in hits and len(hits["d"]["path"])==2
+
+def test_recall_transition_budget(monkeypatch):
+    from noosphere_lite import association_v3 as a
+    nodes={i:dict(id=i,title=i,kind="note",status="current") for i in "abc"}
+    state=SimpleNamespace(nodes=nodes,links={("a","b","supports"):None,("b","c","related"):None},seq=1)
+    monkeypatch.setattr(a,"MAX_TRANSITIONS",1)
+    out=a.activate(SimpleNamespace(_snapshot=lambda:state),"a")
+    assert out["partial"] and out["transitions"]==1
