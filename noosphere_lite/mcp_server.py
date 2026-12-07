@@ -128,6 +128,12 @@ def run(vault: MemoryVault):
         return activate(vault,seed_id,depth,limit)
 
     @app.tool()
+    def memory_focus(seed_id: str, depth: int = 3, limit: int = 30) -> dict:
+        """Return a bounded GPU-ready associative subgraph and explanation paths."""
+        from .association_v3 import focus
+        return focus(vault,seed_id,depth,limit)
+
+    @app.tool()
     def memory_status() -> dict:
         """Check dual encrypted journals, record count, and replica separation."""
         return vault.status()
