@@ -1,7 +1,7 @@
 import { Graph } from '@cosmos.gl/graph';
 import { recallProjection, colorsFor } from './recall.js';
 const $=id=>document.getElementById(id);
-let data=null, graph=null, seed=null, queue=Promise.resolve(), generation=0, loadGeneration=0;
+let data=null, graph=null, seed=null, queue=Promise.resolve(), generation=0, loadGeneration=0, displayed=null;
 function validate(d){
  if(d?.schema!=='noosphere.graph.v3'||!Array.isArray(d.nodes)||!Array.isArray(d.links)||d.nodes.length>10000||d.links.length>40000)throw Error('Некорректная проекция');
  const ids=new Set();
@@ -11,7 +11,7 @@ function validate(d){
 }
 function filtered(){return {...data,links:data.links.filter(l=>!$('relation').value||l.relation===$('relation').value)}}
 function select(id){
- if(!data||!graph)return;
+ if(!data||!graph||displayed!==data)return;
  const n=data.nodes.find(n=>n.id===id);if(!n)return;
  $('details').textContent=n.title+'\n'+n.kind+' · '+n.status+'\nID: '+n.id+'\n'+filtered().links.filter(l=>l.source===id||l.target===id).slice(0,20).map(l=>l.relation+' · '+(l.source===id?l.target:l.source)).join('\n');
  if(n.status==='stale'){clear();$('activation').textContent='Устаревшее воспоминание не активируется.';return}
@@ -19,10 +19,10 @@ function select(id){
 }
 function clear(){
  seed=null;$('ranked').replaceChildren();$('activation').textContent='Ассоциативный режим: выбери узел.';
- if(graph&&data){graph.setPointColors(colorsFor(data.nodes,null,null));graph.render()}
+ if(graph&&data&&displayed===data){graph.setPointColors(colorsFor(data.nodes,null,null));graph.render()}
 }
 function refresh(){
- if(!graph||!data||!seed)return;
+ if(!graph||!data||!seed||displayed!==data)return;
  const out=recallProjection(filtered(),seed,Number($('depth').value));
  graph.setPointColors(colorsFor(data.nodes,out.scores,seed));graph.render();
  $('activation').textContent='Локальная активация · '+out.scores.size+' узлов'+(out.partial?' · неполный результат':'');
@@ -33,14 +33,14 @@ function schedule(){
  const current=++generation;
  queue=queue.catch(()=>{}).then(async()=>{
   if(current!==generation)return;
-  if(graph){await graph.ready;graph.destroy();graph=null}
+  if(graph){await graph.ready;graph.destroy();graph=null;displayed=null}
   if(!data)return;
   const {nodes,links}=filtered(),idx=new Map(nodes.map((n,i)=>[n.id,i]));
   $('status').textContent=nodes.length+' узлов · '+links.length+' связей'+(data.truncated?' · неполная проекция':'');
   if(!nodes.length)return;
   const g=new Graph($('graph'),{spaceSize:4096,fitViewOnInit:true,fitViewPadding:.2,enableDrag:true,curvedLinks:true,onClick:i=>{if(current===generation&&nodes[i])select(nodes[i].id)}});
   await g.ready;if(current!==generation){g.destroy();return}
-  graph=g;
+  graph=g;displayed=data;
   g.setPointPositions(new Float32Array(nodes.flatMap((n,i)=>[2048+Math.sqrt(i+1)*12*Math.cos(i*2.399963),2048+Math.sqrt(i+1)*12*Math.sin(i*2.399963)])));
   g.setLinks(new Float32Array(links.flatMap(l=>[idx.get(l.source),idx.get(l.target)])));
   g.setPointColors(colorsFor(nodes,null,null));g.render();
