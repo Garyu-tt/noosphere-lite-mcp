@@ -31,4 +31,5 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --ignore-scripts
+      - run: node --test recall.test.js
       - run: npm run build
