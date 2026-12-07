@@ -122,6 +122,12 @@ def run(vault: MemoryVault):
         return project(vault,limit,query,include_stale)
 
     @app.tool()
+    def memory_activate(seed_id: str, depth: int = 3, limit: int = 30) -> dict:
+        """Bounded associative recall, scores are relevance rather than factual confidence."""
+        from .association_v3 import activate
+        return activate(vault,seed_id,depth,limit)
+
+    @app.tool()
     def memory_status() -> dict:
         """Check dual encrypted journals, record count, and replica separation."""
         return vault.status()
