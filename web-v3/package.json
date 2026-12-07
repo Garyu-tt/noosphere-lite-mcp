@@ -1,0 +1,19 @@
+{
+  "name": "noosphere-v3",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@cosmos.gl/graph": "3.6.0",
+    "@luma.gl/core": "~9.3.0",
+    "@luma.gl/engine": "~9.3.0",
+    "@luma.gl/shadertools": "~9.3.0",
+    "@luma.gl/webgl": "~9.3.0"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0"
+  }
+}
