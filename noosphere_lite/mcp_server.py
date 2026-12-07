@@ -116,6 +116,12 @@ def run(vault: MemoryVault):
         return vault.archive(memory_id)
 
     @app.tool()
+    def memory_graph_projection(limit: int = 2000, query: str = "", include_stale: bool = True) -> dict:
+        """Owner-local metadata graph; not truth, not a public or cross-owner projection."""
+        from .projection_v3 import project
+        return project(vault,limit,query,include_stale)
+
+    @app.tool()
     def memory_status() -> dict:
         """Check dual encrypted journals, record count, and replica separation."""
         return vault.status()
