@@ -33,26 +33,40 @@ class DepartmentJournalAcceptance(unittest.TestCase):
         def policy_at(state, principal):
             class Policy:
                 def access_stamp(self, node):
-                    return "test-policy" if principal == "lab-reader" and "hidden" not in node["tags"] else None
+                    project = {"lab-reader": "fixture", "other-reader": "other"}.get(principal)
+                    if project is None or "hidden" in node["tags"]:
+                        return None
+                    if node.get("review_project") is not None:
+                        return "test-policy" if node["review_project"] == project else None
+                    return "test-policy" if "project:" + project in node["tags"] else None
 
                 def allows_publication(self, department):
                     return principal == "lab-reader" and department == "lab"
+
+                def allows_scoped_read(self, project, department):
+                    return department == "lab" and (
+                        (principal, project) in (("lab-reader", "fixture"), ("other-reader", "other"))
+                    )
+
+                def allows_scoped_publication(self, project, department):
+                    return self.allows_scoped_read(project, department) and principal == "lab-reader"
             return Policy()
         return JournalReviewedStore(self.reopen(), policy_at)
 
-    def snapshot(self):
-        return self.store().snapshot("lab-reader")
+    def snapshot(self, principal="lab-reader"):
+        return self.store().snapshot(principal)
 
-    def reviewed_scope(self):
-        a = self.put("rain", "conditions.weather")
-        b = self.put("east", "conditions.wind")
-        scope = self.snapshot().department_inputs("fixture", "lab")
-        proposal = propose_department(scope.records, "fixture", "lab", scope.refs,
+    def reviewed_scope(self, project="fixture", principal="lab-reader"):
+        tags = ["project:" + project, "department:lab"]
+        a = self.put("rain", "conditions.weather", tags)
+        b = self.put("east", "conditions.wind", tags)
+        scope = self.snapshot(principal).department_inputs(project, "lab")
+        proposal = propose_department(scope.records, project, "lab", scope.refs,
                                       (a, b), "draft", scope_complete=scope.scope_complete)
         refs = tuple(SourceRef(**item) for item in proposal["sources"])
         reviewed = ReviewedAbstraction(DerivedRef("result", refs), "lab", proposal["text"])
-        options = dict(project="fixture", scope_version=proposal["review_scope_version"])
-        approved = scoped_approval_digest("review", "lab-reader", reviewed, **options)
+        options = dict(project=project, scope_version=proposal["review_scope_version"])
+        approved = scoped_approval_digest("review", principal, reviewed, **options)
         return reviewed, approved, options
 
     def test_scoped_publish_rechecks_visible_department_before_writing(self):
@@ -87,6 +101,32 @@ class DepartmentJournalAcceptance(unittest.TestCase):
         self.assertIs(self.store().publish_scoped("review", "lab-reader", reviewed, approved,
                                                   **dict(options, project="other")), Publication.CONCEALED)
         self.assertEqual(self.reopen()._snapshot().seq, before)
+
+    def test_result_persists_project_but_is_not_an_input_fact(self):
+        reviewed, approved, options = self.reviewed_scope()
+        self.assertIs(self.store().publish_scoped("review", "lab-reader", reviewed,
+                                                  approved, **options), Publication.PUBLISHED)
+        state = self.reopen()._snapshot()
+        self.assertEqual(state.nodes["result"]["review_project"], "fixture")
+        self.assertEqual(state.nodes["result"]["review_department"], "lab")
+        read = self.snapshot().read_scoped_result
+        self.assertEqual(read("fixture", "lab", "result"),
+                         {"id": "result", "project": "fixture", "department": "lab", "body": "draft"})
+        self.assertIsNone(read("other", "lab", "result"))
+        self.assertIsNone(self.snapshot("other-reader").read_scoped_result("fixture", "lab", "result"))
+        self.assertNotIn("result", self.snapshot().department_inputs("fixture", "lab").refs)
+        self.v.revise(reviewed.provenance.sources[0].record_id, "snow")
+        self.assertIsNone(self.snapshot().read_scoped_result("fixture", "lab", "result"))
+
+    def test_scoped_read_permission_does_not_authorize_write_in_same_named_department(self):
+        reviewed, approved, options = self.reviewed_scope("other", "other-reader")
+        before = self.reopen()._snapshot().seq
+        self.assertIs(self.store().publish_scoped("review", "other-reader", reviewed, approved,
+                                                  **options), Publication.CONCEALED)
+        after = self.reopen()._snapshot()
+        self.assertEqual(after.seq, before)
+        self.assertFalse(after.publication_receipts)
+        self.assertNotIn("result", after.nodes)
 
     def test_conflicting_peer_is_outside_first_page_on_same_pinned_revision(self):
         a = self.put("rain", "conditions.weather")

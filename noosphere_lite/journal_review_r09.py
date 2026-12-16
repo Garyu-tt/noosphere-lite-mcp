@@ -50,6 +50,27 @@ class JournalSnapshot:
         )
 
 
+    def read_scoped_result(self, project, department, record_id):
+        """Internal projection; scope labels select, the pinned policy authorizes."""
+        if not all(isinstance(s, str) and 1 <= len(s) <= 48 for s in (project, department)):
+            return None
+        if not isinstance(record_id, str):
+            return None
+        node = self._state.nodes.get(record_id)
+        if (node is None or node.get("kind") != "derived"
+                or node.get("review_project") != project
+                or node.get("review_department") != department):
+            return None
+        allow = getattr(self._policy, "allows_scoped_read", None)
+        if not callable(allow) or not allow(project, department):
+            return None
+        data = self.lookup(record_id, self._principal)
+        if data is None or data.retired or not data.payload_available:
+            return None
+        if validate(DerivedRef(record_id, data.sources), self, self._principal) is not Verdict.CURRENT:
+            return None
+        return {"id": record_id, "project": project, "department": department, "body": node["body"]}
+
     def department_inputs(self, project, department, *, limit=256,
                           max_body_bytes=MAX_DEPARTMENT_BODY_BYTES):
         """Materialize one bounded, authorized scope, not a Router result page.
@@ -71,18 +92,12 @@ class JournalSnapshot:
             kind = node.get("kind", "")
             if (not all(tag in node.get("tags", ()) for tag in tags)
                     or node.get("archived") or node.get("status", "current") != "current"
-                    or not isinstance(kind, str) or kind in EXCLUDED or kind.startswith("evidence_")):
+                    or not isinstance(kind, str) or kind == "derived"
+                    or kind in EXCLUDED or kind.startswith("evidence_")):
                 continue
             data = self.lookup(record_id, self._principal)
             if data is None:
                 continue
-            if kind == "derived":
-                verdict = validate(DerivedRef(record_id, data.sources), self, self._principal)
-                if verdict in (Verdict.CONCEALED, Verdict.STALE):
-                    continue
-                if verdict is Verdict.UNAVAILABLE:
-                    complete = False
-                    continue
             if not data.payload_available or not isinstance(node.get("title"), str):
                 complete = False
                 continue
@@ -109,7 +124,7 @@ class JournalReviewedStore:
         return self._view(self._vault._snapshot(), principal)
 
     @staticmethod
-    def _receipt_visible(state, view, request_id, principal, reviewed, binding):
+    def _receipt_visible(state, view, request_id, principal, reviewed, binding, *, project=None):
         receipt = state.publication_receipts.get(request_id)
         if (receipt is None or receipt["principal"] != principal
                 or not compare_digest(receipt["approval_digest"], binding)):
@@ -117,6 +132,13 @@ class JournalReviewedStore:
         stored = view.lookup(receipt["record_id"], principal)
         if stored is None or stored.retired:
             return False
+        if project is not None:
+            result = state.nodes[receipt["record_id"]]
+            allow = getattr(view._policy, "allows_scoped_read", None)
+            if (result.get("review_project") != project
+                    or result.get("review_department") != reviewed.department
+                    or not callable(allow) or not allow(project, reviewed.department)):
+                return False
         # A known stale source is not an ACL denial. Run the entire chain
         # regardless of version or body state before returning status only.
         return validate(reviewed.provenance, view, principal) is not Verdict.CONCEALED
@@ -131,13 +153,13 @@ class JournalReviewedStore:
         from .review_binding_r08 import scoped_approval_digest
         binding = scoped_approval_digest(request_id, principal, reviewed, project=project,
                                          scope_version=scope_version)
-        return self._receipt_status(request_id, principal, reviewed, binding)
+        return self._receipt_status(request_id, principal, reviewed, binding, project=project)
 
-    def _receipt_status(self, request_id, principal, reviewed, binding):
+    def _receipt_status(self, request_id, principal, reviewed, binding, *, project=None):
         state = self._vault._snapshot()
         view = self._view(state, principal)
         return Publication.PUBLISHED if self._receipt_visible(
-            state, view, request_id, principal, reviewed, binding,
+            state, view, request_id, principal, reviewed, binding, project=project,
         ) else None
 
     def publish(self, request_id, principal, reviewed, approved_digest):
@@ -170,10 +192,10 @@ class JournalReviewedStore:
             return None
 
         return self._publish(request_id, principal, reviewed, approved_digest, binding,
-                             scope_verdict=scope_verdict)
+                             scope_verdict=scope_verdict, project=project)
 
     def _publish(self, request_id, principal, reviewed, approved_digest, binding, *,
-                 scope_verdict=None):
+                 scope_verdict=None, project=None):
         if (not isinstance(approved_digest, str) or not approved_digest.isascii()
                 or not compare_digest(approved_digest, binding)):
             return Publication.CONCEALED
@@ -181,10 +203,16 @@ class JournalReviewedStore:
         def decide(state):
             view = self._view(state, principal)
             if request_id in state.publication_receipts:
-                if self._receipt_visible(state, view, request_id, principal, reviewed, binding):
+                if self._receipt_visible(state, view, request_id, principal, reviewed, binding,
+                                         project=project):
                     return None, Publication.PUBLISHED
                 return None, Publication.CONCEALED
-            if not view._policy.allows_publication(reviewed.department):
+            if project is None:
+                allowed = view._policy.allows_publication(reviewed.department)
+            else:
+                allow = getattr(view._policy, "allows_scoped_publication", None)
+                allowed = callable(allow) and allow(project, reviewed.department)
+            if not allowed:
                 return None, Publication.CONCEALED
             verdict = validate(reviewed.provenance, view, principal)
             if verdict is not Verdict.CURRENT:
@@ -206,6 +234,10 @@ class JournalReviewedStore:
                         tags=["department:" + reviewed.department], source="", kind="derived",
                         created=stamp, updated=stamp, recorded_at=stamp, archived=False,
                         status="current")
+            if project is not None:
+                # Not a Router tag: existing owner-only queries do not use
+                # scoped_result authorization or transitive read validation.
+                node.update(review_project=project, review_department=reviewed.department)
             receipt = dict(request_id=request_id, principal=principal, record_id=record_id,
                            approval_digest=binding,
                            sources=[asdict(ref) for ref in reviewed.provenance.sources])
