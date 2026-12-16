@@ -93,7 +93,7 @@ def project_view(records, links, project, view, query="", limit=32,
     order = sorted(candidates, key=lambda i: (priority(nodes[i]), -scores[i], i))
     out = dict(schema="noosphere-cortex-v1", project=project, view=view,
                records=[], links=[], omitted_records=len(order),
-               omitted_links=0, body_loaded=False, truth_guaranteed=False)
+               omitted_links=0, body_returned=False, truth_guaranteed=False)
     accepted = set()
     if size(out) > max_bytes:
         raise VaultError("cortex envelope exceeds budget")
