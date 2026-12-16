@@ -112,3 +112,13 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(self.d.path.read_bytes(), previous)
         restored = PersistentDesktops(self.v, lambda: self.now)
         self.assertEqual([x["id"] for x in restored.view(self.a, task="task")["short"]], [old])
+
+    def test_proposals_do_not_rewrite_desktop_even_when_pruning(self):
+        entry = self.d.remember(self.a, "source", task="task")["id"]
+        expired = self.d.remember(self.a, "expired", ttl=1, task="task")["id"]
+        before = self.d.path.read_bytes()
+        self.now += 1
+        self.assertEqual(self.d.proposal(self.a, entry, "test", "Finding", task="task")["body"], "source")
+        with self.assertRaises(VaultError):
+            self.d.proposal(self.a, expired, "test", "Expired", task="task")
+        self.assertEqual(self.d.path.read_bytes(), before)

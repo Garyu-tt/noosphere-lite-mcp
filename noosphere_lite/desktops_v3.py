@@ -142,12 +142,16 @@ class PersistentDesktops:
             return {"working": d["focus"]}
 
     def view(self, passport, task=None):
+        return self._view(passport, task, persist_pruning=True)
+
+    def _view(self, passport, task, *, persist_pruning):
         with self.vault._lock():
             state = self._load()
             self._prune(state, self.clock())
             agent, desktop = self._get(state, passport)
             d = self._scope(desktop, task)
-            self._save(state)
+            if persist_pruning:
+                self._save(state)
             result = {"agent": agent, "short": d["short"], "working": d["focus"]}
             if task is not None:
                 result["task"] = task
@@ -170,7 +174,7 @@ class PersistentDesktops:
         """Read-only proposal, never silently commits or upgrades trust."""
         if not isinstance(project,str) or not AGENT.fullmatch(project) or not isinstance(title,str) or not 1<=len(title.strip())<=256 or kind not in ("observation","note","skill"):
             raise VaultError("invalid consolidation proposal")
-        d=self.view(passport, task)
+        d=self._view(passport, task, persist_pruning=False)
         entry=next((x for x in d["short"] if x["id"]==entry_id),None)
         if entry is None: raise VaultError("temporary entry missing")
         result = {"schema":"desktop-consolidation-v1","agent":d["agent"],"entry_id":entry_id,
