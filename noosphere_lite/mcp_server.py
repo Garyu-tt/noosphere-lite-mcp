@@ -92,6 +92,23 @@ def run(vault: MemoryVault):
         return curator.context(query, project, max_bytes, system)
 
     @app.tool()
+    def memory_cortex_views() -> dict:
+        """List explicit memory perspectives without scanning or changing the vault."""
+        from .cortex_v3 import VIEWS
+        return {"views": sorted(VIEWS)}
+
+    @app.tool()
+    def memory_cortex_view(project: str, view: str, query: str = "",
+                           limit: int = 32, max_bytes: int = 8000) -> dict:
+        """Reference-only unreviewed perspective; project is not an ACL."""
+        from .cortex_v3 import project_view
+        snapshot = vault._snapshot()
+        return project_view(snapshot.nodes.values(), snapshot.links, project,
+                            view, query, limit, max_bytes,
+                            allow=lambda i: git_guard.status(i)["status"] != "stale_needs_review"
+                            if git_guard else True)
+
+    @app.tool()
     def desktop_open(agent: str, ttl: int = 3600) -> dict:
         """Create a process-local desktop and keep the returned passport private."""
         return desktops.open(agent, ttl)
