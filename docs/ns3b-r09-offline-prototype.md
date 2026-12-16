@@ -77,3 +77,19 @@ A damaged unrelated object does not affect a healthy department read;
 reading that object or trying to publish the damaged generation fails.
 The read API still returns all bodies in the department and uses memory
 for that result. Do not treat it as a bounded production read API.
+
+## Fresh-reader restore cost (synthetic WSL)
+
+Run `python -m benchmarks.ns3b.restore_measure` from the repository root on
+Linux. This copies the compact archive and its independently stored test key
+into a fresh local path, then verifies every department in a new interpreter.
+A partial unpublished generation is present in the copy and must stay hidden.
+The receipt compares all 320 IDs, versions, sources and bodies, plus 312
+ordered directed edges. No hot journal or in-memory mapping is passed.
+
+Example on WSL with Python 3.14.4 and SQLite 3.46.1: seven warm-filesystem
+trials of the 4,400,246-byte fixture had medians of 4.0 ms for copying,
+50.1 ms for reads in the child, and 192.4 ms for copy, interpreter startup,
+reading and full receipt validation. Maximum reader RSS was 94,972 KiB.
+These are local fixture costs, not a cold-disk measurement, production
+recovery objective, or test of encrypted backup/key survival.
