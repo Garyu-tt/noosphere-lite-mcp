@@ -13,10 +13,10 @@ def record(i, body, department="eng", **fields):
 class DepartmentTests(unittest.TestCase):
     def setUp(self):
         self.items = [
-            record("a", "cold generation restored", fact_key="recovery"),
-            record("b", "cold generation not restored", fact_key="recovery"),
+            record("a", "cold generation restored", fact_key="recovery", valid_to="2026-12-01T00:00:00Z"),
+            record("b", "cold generation not restored", fact_key="recovery", valid_to="2026-12-01T00:00:00Z"),
             record("c", "unrelated"),
-            record("d", "checked after remediation", fact_key="recovery", valid_from="2026-12-01"),
+            record("d", "checked after remediation", fact_key="recovery", valid_from="2026-12-01T02:00:00+02:00"),
             record("e", "outside department", "ops", fact_key="recovery"),
         ]
         self.refs = {item["id"]: SourceRef(item["id"], "1", "p1") for item in self.items}
@@ -70,3 +70,30 @@ class DepartmentTests(unittest.TestCase):
         self.assertFalse(limited["complete"])
         self.assertTrue(limited["input_complete"])
         self.assertEqual(limited["omitted_groups"], 1)
+
+    def test_overlapping_nonidentical_windows_and_half_open_boundary(self):
+        self.items[1]["valid_to"] = "2026-12-02T00:00:00Z"
+        plan = plan_department(self.items, "test", "eng", self.refs, scope_complete=True)
+        self.assertEqual([s["record_id"] for s in plan["candidates"][0]["sources"]], ["a", "b", "d"])
+        with self.assertRaisesRegex(ValueError, "unresolved"):
+            propose_department(self.items, "test", "eng", self.refs,
+                               ["c", "d"], "incomplete hypothesis", scope_complete=True)
+
+    def test_sweep_matches_pairwise_oracle(self):
+        import random
+        rng = random.Random(1024)
+        for _ in range(80):
+            samples = [(i, s, rng.randint(s + 1, 24), rng.choice("abc"))
+                       for i, s in enumerate(rng.randint(0, 23) for _ in range(25))]
+            def instant(hour):
+                return f"2026-12-{hour + 1:02d}T00:00:00Z"
+            items = [record(str(i), body, fact_key="one",
+                            valid_from=instant(s), valid_to=instant(e))
+                     for i, s, e, body in samples]
+            refs = {row["id"]: SourceRef(row["id"], "1", "p1") for row in items}
+            plan = plan_department(items, "test", "eng", refs, scope_complete=True)
+            actual = {ref["record_id"] for group in plan["candidates"] for ref in group["sources"]}
+            expected = {str(i) for i, s, e, b in samples
+                        if any(s < end and start < e and body != b
+                               for _, start, end, body in samples)}
+            self.assertEqual(actual, expected)

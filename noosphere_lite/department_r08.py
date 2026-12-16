@@ -1,10 +1,12 @@
 """Read-only Dreamer planning over a bounded, already authorized snapshot."""
 from collections import defaultdict
 from dataclasses import asdict
+from datetime import datetime, timezone
 import re
 
 from .consolidation_v3 import MAX_CANDIDATES, MAX_GROUP, MAX_INPUT, _digest, _scope, _scope_key
 from .provenance_r08 import SourceRef
+from .vault import _bounds
 
 DEPARTMENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
 
@@ -29,16 +31,47 @@ def _records(records, project, department, refs):
     return result
 
 
+def _overlapping_disagreements(members):
+    # For each query interval, consider only sources starting before its end.
+    # The two largest end times from distinct bodies suffice to find a witness
+    # with a different body. Windows are half-open; touching is not overlap.
+    floor = datetime.min.replace(tzinfo=timezone.utc)
+    ceiling = datetime.max.replace(tzinfo=timezone.utc)
+    intervals = []
+    for row, ref in members:
+        start, end = _bounds(row.get("valid_from"), row.get("valid_to"))
+        intervals.append((datetime.fromisoformat(start) if start else floor,
+                          datetime.fromisoformat(end) if end else ceiling,
+                          row["body"], row, ref))
+    by_start = sorted(intervals, key=lambda x: x[0])
+    leaders = []
+    pos = 0
+    flagged = []
+    for start, end, body, row, ref in sorted(intervals, key=lambda x: x[1]):
+        while pos < len(by_start) and by_start[pos][0] < end:
+            _, stop, text, _, _ = by_start[pos]
+            prev = next((e for e, b in leaders if b == text), floor)
+            choices = [(e, b) for e, b in leaders if b != text]
+            choices.append((max(prev, stop), text))
+            leaders = sorted(choices, key=lambda item: item[0], reverse=True)[:2]
+            pos += 1
+        if any(stop > start and other != body for stop, other in leaders):
+            flagged.append((row, ref))
+    return sorted(flagged, key=lambda pair: pair[1].record_id)
+
+
 def _conflicts(rows):
     groups = defaultdict(list)
     for row, ref in rows.values():
         key = row.get("fact_key")
         if isinstance(key, str) and key:
-            # Comparison is intentionally literal and scoped to one validity window.
-            scope = _digest([key, row.get("valid_from"), row.get("valid_to")])
-            groups[scope].append((row, ref))
-    return [members for _, members in sorted(groups.items())
-            if len({row["body"] for row, _ in members}) > 1]
+            groups[key].append((row, ref))
+    result = []
+    for _, members in sorted(groups.items()):
+        disputed = _overlapping_disagreements(members)
+        if disputed:
+            result.append(disputed)
+    return result
 
 
 def plan_department(records, project, department, refs, limit=MAX_CANDIDATES, *,
