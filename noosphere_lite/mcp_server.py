@@ -109,6 +109,28 @@ def run(vault: MemoryVault):
                             if git_guard else True)
 
     @app.tool()
+    def memory_route(question: str, views: list[str] | None = None,
+                     max_views: int = 3) -> dict:
+        """Explain the heuristic perspective selection without reading the vault."""
+        from .router_v3 import route
+        return {"routes": route(question, views, max_views)}
+
+    @app.tool()
+    def memory_routed_context(project: str, question: str,
+                              query: str | None = None,
+                              views: list[str] | None = None,
+                              max_views: int = 3, limit: int = 32,
+                              max_bytes: int = 8000) -> dict:
+        """Combine unreviewed references across views with a single budget."""
+        from .router_v3 import retrieve
+        snapshot = vault._snapshot()
+        return retrieve(snapshot.nodes.values(), snapshot.links, project, question,
+                        query=query, views=views, max_views=max_views,
+                        limit=limit, max_bytes=max_bytes,
+                        allow=lambda i: git_guard.status(i)["status"] != "stale_needs_review"
+                        if git_guard else True)
+
+    @app.tool()
     def desktop_open(agent: str, ttl: int = 3600) -> dict:
         """Create a process-local desktop and keep the returned passport private."""
         return desktops.open(agent, ttl)
