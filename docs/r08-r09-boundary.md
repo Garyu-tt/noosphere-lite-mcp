@@ -13,7 +13,10 @@
 - Drafts bind source and policy versions and remain unreviewed. A trusted
   review boundary must bind approval to the exact request; a draft or an input
   flag does not grant publication rights. New publication requires current,
-  available, authorized lineage. A conflict or failed commit writes nothing.
+  available, authorized lineage. A conflict or a proven pre-commit failure
+  writes nothing. An exception after a durable primary write (e.g. while
+  updating a mirror) means the outcome is unknown, not rolled back. Resolve
+  by checking the primary for the same bound receipt before any retry.
 - Retry contract: store the successful receipt in the same transaction
   as the derived record, keyed by the trusted review request ID and bound to
   its principal and canonical approved content. Replay must not recreate a
@@ -22,3 +25,11 @@
   sources. Revocation looks like a missing receipt and writes nothing; keep
   the receipt for internal audit. A different request targeting the same ID
   cannot overwrite it or disclose an inaccessible record.
+
+- Internal binding format v1: `review_binding_r08.approval_digest()` computes
+  SHA-256 over compact UTF-8 JSON with an ordered schema tag, request ID,
+  authenticated reviewer, output ID, department, body and ordered
+  [source ID, logical version, policy version] triples. Do not normalize or
+  reorder approved values. Keep the digest internal; it binds integrity,
+  not authentication. Receiving a digest from a client is not approval.
+  This helper writes nothing; R09 owns receipt storage and replay semantics.
