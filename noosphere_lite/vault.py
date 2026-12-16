@@ -22,6 +22,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 MAGIC = b"NLV1\n"
+REVIEW_MAGIC = b"NLV2\n"
 AAD = b"Noosphere-Lite-MCP/v1:"
 MAX_FRAME = 1_048_576
 MAX_BODY = 65_536
@@ -129,11 +130,16 @@ class MemoryVault:
     """Single-writer, local only. On disk: AES-GCM sealed journal, not a graph DB."""
 
     def __init__(self, primary: str | Path, mirror: str | Path,
-                 key_file: str | Path, *, allow_same_device: bool = False):
+                 key_file: str | Path, *, allow_same_device: bool = False,
+                 journal_epoch: int = 1):
         self.primary = Path(primary).expanduser().absolute()
         self.mirror = Path(mirror).expanduser().absolute()
         self.key_file = Path(key_file).expanduser().absolute()
         self.allow_same_device = allow_same_device
+        if type(journal_epoch) is not int or journal_epoch not in (1, 2):
+            raise VaultError("unsupported journal epoch")
+        self._magic = MAGIC if journal_epoch == 1 else REVIEW_MAGIC
+        self._aad = AAD if journal_epoch == 1 else AAD + REVIEW_MAGIC
         if self.primary == self.mirror:
             raise VaultError("primary and mirror must differ")
         for root in (self.primary, self.mirror):
@@ -170,7 +176,7 @@ class MemoryVault:
             finally:
                 _fsync_dir(self.key_file.parent)
         for root in (self.primary, self.mirror):
-            _atomic_write(root / "journal.nlv", MAGIC)
+            _atomic_write(root / "journal.nlv", self._magic)
 
     def _key(self) -> bytes:
         self._check_layout()
@@ -234,12 +240,12 @@ class MemoryVault:
             raise VaultError("unrecognized journal event")
 
     def _decode(self, raw: bytes, key: bytes) -> Snapshot:
-        if not raw.startswith(MAGIC):
+        if not raw.startswith(self._magic):
             raise VaultError("unsupported or invalid journal header")
         nodes, links, digests = {}, {}, []
         receipts, versions = {}, {}
         digest = bytes(32)
-        at = len(MAGIC)
+        at = len(self._magic)
         seq = 0
         aes = AESGCM(key)
         while at < len(raw):
@@ -253,11 +259,13 @@ class MemoryVault:
             ciphertext = raw[at+16:at+4+length]
             try:
                 payload = aes.decrypt(nonce, ciphertext,
-                                      AAD + (seq+1).to_bytes(8, "big") + digest)
+                                      self._aad + (seq+1).to_bytes(8, "big") + digest)
                 event = json.loads(payload)
                 if not isinstance(event, dict):
                     raise ValueError("event must be a dictionary")
                 if event.get("op") == "reviewed_publication":
+                    if self._magic != REVIEW_MAGIC:
+                        raise VaultError("reviewed publication requires journal epoch 2")
                     node, receipt = self._publication_fields(event, nodes, receipts)
                     nodes[node["id"]] = node
                     receipts[receipt["request_id"]] = receipt
@@ -291,8 +299,15 @@ class MemoryVault:
             path = root / "journal.nlv"
             try:
                 raw = _read_secure(path)
-                readings.append((raw, self._decode(raw, key)))
             except (OSError, VaultError):
+                readings.append(None)
+                continue
+            other_magic = REVIEW_MAGIC if self._magic == MAGIC else MAGIC
+            if raw.startswith(other_magic):
+                raise VaultError("mixed or unexpected journal epoch; refusing repair")
+            try:
+                readings.append((raw, self._decode(raw, key)))
+            except VaultError:
                 readings.append(None)
         if readings == [None, None]:
             raise VaultError("both encrypted copies unavailable or invalid")
@@ -337,6 +352,8 @@ class MemoryVault:
         if state.seq >= MAX_EVENTS:
             raise VaultError("maximum event count reached")
         if event.get("op") == "reviewed_publication":
+            if self._magic != REVIEW_MAGIC:
+                raise VaultError("reviewed publication requires journal epoch 2")
             self._publication_fields(event, state.nodes, state.publication_receipts)
         payload = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode()
         if len(payload) > MAX_BODY:
@@ -346,7 +363,7 @@ class MemoryVault:
                 raise VaultError("relationship points to missing memory")
         nonce = secrets.token_bytes(12)
         ct = AESGCM(key).encrypt(nonce, payload,
-                AAD + (state.seq+1).to_bytes(8, "big") + state.digest)
+                self._aad + (state.seq+1).to_bytes(8, "big") + state.digest)
         frame = struct.pack(">I", len(nonce) + len(ct)) + nonce + ct
         for root in (self.primary, self.mirror):
             path = root / "journal.nlv"

@@ -24,7 +24,27 @@ class PublicationFrameTests(unittest.TestCase):
                                   "principal": "sample", "approval_digest": "0" * 64}}
 
     def reopen(self):
-        return MemoryVault(*self.paths, allow_same_device=True)
+        return MemoryVault(*self.paths, allow_same_device=True, journal_epoch=2)
+
+    def test_legacy_and_mixed_epoch_open_refuse_without_repair(self):
+        primary, mirror, key = self.paths
+        original = (primary / "journal.nlv").read_bytes()
+        with self.assertRaisesRegex(VaultError, "unexpected journal epoch"):
+            MemoryVault(primary, mirror, key, allow_same_device=True)._snapshot()
+        self.assertEqual((primary / "journal.nlv").read_bytes(), original)
+        legacy = MemoryVault(primary.parent / "legacy-p", primary.parent / "legacy-m", key,
+                             allow_same_device=True)
+        legacy.initialize()
+        old = (legacy.mirror / "journal.nlv").read_bytes()
+        with self.assertRaisesRegex(VaultError, "requires journal epoch 2"):
+            legacy._decide_publication(lambda _: (self.event, None))
+        self.assertEqual(legacy._snapshot().seq, 0)
+        # Only a synthetic path contains the deliberately mixed header.
+        (mirror / "journal.nlv").write_bytes(old)
+        with self.assertRaisesRegex(VaultError, "mixed or unexpected"):
+            self.reopen()._snapshot()
+        self.assertEqual((mirror / "journal.nlv").read_bytes(), old)
+        self.assertEqual((primary / "journal.nlv").read_bytes(), original)
 
     def test_one_frame_keeps_receipt_out_of_public_node(self):
         self.assertEqual(self.vault._decide_publication(lambda _: (self.event, "accepted")),

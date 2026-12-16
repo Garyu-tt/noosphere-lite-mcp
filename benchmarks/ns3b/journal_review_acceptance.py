@@ -27,7 +27,7 @@ class JournalReviewAcceptance(unittest.TestCase):
         self.reviewed = ReviewedAbstraction(DerivedRef("output", (ref,)), "lab", "synthetic result")
 
     def reopen(self):
-        return MemoryVault(*self.paths, allow_same_device=True)
+        return MemoryVault(*self.paths, allow_same_device=True, journal_epoch=2)
 
     def adapter(self, vault):
         grant = self.grant
