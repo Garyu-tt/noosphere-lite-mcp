@@ -116,7 +116,17 @@ class JournalReviewedStore:
 
     def receipt_status(self, request_id, principal, reviewed):
         """Return historical status only to the same currently authorized request."""
-        binding = approval_digest(request_id, principal, reviewed)
+        return self._receipt_status(request_id, principal, reviewed,
+                                    approval_digest(request_id, principal, reviewed))
+
+    def scoped_receipt_status(self, request_id, principal, reviewed, *, project, scope_version):
+        """Keep v2 lookup bound to the exact original scope, not the current scope."""
+        from .review_binding_r08 import scoped_approval_digest
+        binding = scoped_approval_digest(request_id, principal, reviewed, project=project,
+                                         scope_version=scope_version)
+        return self._receipt_status(request_id, principal, reviewed, binding)
+
+    def _receipt_status(self, request_id, principal, reviewed, binding):
         state = self._vault._snapshot()
         view = self._view(state, principal)
         return Publication.PUBLISHED if self._receipt_visible(
@@ -124,8 +134,39 @@ class JournalReviewedStore:
         ) else None
 
     def publish(self, request_id, principal, reviewed, approved_digest):
-        """Require a digest supplied by an authenticated review service, not a client."""
-        binding = approval_digest(request_id, principal, reviewed)
+        """Legacy internal v1; use publish_scoped for department planner output."""
+        return self._publish(request_id, principal, reviewed, approved_digest,
+                             approval_digest(request_id, principal, reviewed))
+
+    def publish_scoped(self, request_id, principal, reviewed, approved_digest, *,
+                       project, scope_version):
+        """Internal v2: recheck planner coverage at the same locked write revision."""
+        from .department_r08 import propose_department
+        from .review_binding_r08 import scoped_approval_digest
+        binding = scoped_approval_digest(request_id, principal, reviewed, project=project,
+                                         scope_version=scope_version)
+
+        def scope_verdict(view):
+            scope = view.department_inputs(project, reviewed.department)
+            if not scope.scope_complete:
+                return Publication.UNAVAILABLE
+            try:
+                current = propose_department(
+                    scope.records, project, reviewed.department, scope.refs,
+                    [ref.record_id for ref in reviewed.provenance.sources], reviewed.text,
+                    scope_complete=scope.scope_complete,
+                )
+            except ValueError:
+                return Publication.CONFLICT
+            if current["review_scope_version"] != scope_version:
+                return Publication.CONFLICT
+            return None
+
+        return self._publish(request_id, principal, reviewed, approved_digest, binding,
+                             scope_verdict=scope_verdict)
+
+    def _publish(self, request_id, principal, reviewed, approved_digest, binding, *,
+                 scope_verdict=None):
         if (not isinstance(approved_digest, str) or not approved_digest.isascii()
                 or not compare_digest(approved_digest, binding)):
             return Publication.CONCEALED
@@ -145,6 +186,10 @@ class JournalReviewedStore:
                     Verdict.STALE: Publication.CONFLICT,
                     Verdict.UNAVAILABLE: Publication.UNAVAILABLE,
                 }[verdict]
+            if scope_verdict is not None:
+                blocked = scope_verdict(view)
+                if blocked is not None:
+                    return None, blocked
             record_id = reviewed.provenance.record_id
             if record_id in state.nodes:
                 visible = view.lookup(record_id, principal)

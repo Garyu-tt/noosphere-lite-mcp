@@ -6,6 +6,8 @@ import unittest
 
 from noosphere_lite.department_r08 import plan_department, propose_department
 from noosphere_lite.journal_review_r09 import JournalReviewedStore
+from noosphere_lite.provenance_r08 import DerivedRef, Publication, ReviewedAbstraction, SourceRef
+from noosphere_lite.review_binding_r08 import scoped_approval_digest
 from noosphere_lite.router_v3 import retrieve
 from noosphere_lite.vault import MemoryVault, VaultError
 
@@ -27,13 +29,64 @@ class DepartmentJournalAcceptance(unittest.TestCase):
         return self.v.add("weather", value, self.tags if tags is None else tags,
                           kind="observation", fact_key=key)["id"]
 
-    def snapshot(self):
+    def store(self):
         def policy_at(state, principal):
             class Policy:
                 def access_stamp(self, node):
                     return "test-policy" if principal == "lab-reader" and "hidden" not in node["tags"] else None
+
+                def allows_publication(self, department):
+                    return principal == "lab-reader" and department == "lab"
             return Policy()
-        return JournalReviewedStore(self.reopen(), policy_at).snapshot("lab-reader")
+        return JournalReviewedStore(self.reopen(), policy_at)
+
+    def snapshot(self):
+        return self.store().snapshot("lab-reader")
+
+    def reviewed_scope(self):
+        a = self.put("rain", "conditions.weather")
+        b = self.put("east", "conditions.wind")
+        scope = self.snapshot().department_inputs("fixture", "lab")
+        proposal = propose_department(scope.records, "fixture", "lab", scope.refs,
+                                      (a, b), "draft", scope_complete=scope.scope_complete)
+        refs = tuple(SourceRef(**item) for item in proposal["sources"])
+        reviewed = ReviewedAbstraction(DerivedRef("result", refs), "lab", proposal["text"])
+        options = dict(project="fixture", scope_version=proposal["review_scope_version"])
+        approved = scoped_approval_digest("review", "lab-reader", reviewed, **options)
+        return reviewed, approved, options
+
+    def test_scoped_publish_rechecks_visible_department_before_writing(self):
+        reviewed, approved, options = self.reviewed_scope()
+        self.put("sun", "conditions.weather")
+        before = self.reopen()._snapshot()
+        self.assertIs(self.store().publish_scoped("review", "lab-reader", reviewed,
+                                                  approved, **options), Publication.CONFLICT)
+        after = self.reopen()._snapshot()
+        self.assertEqual(after.seq, before.seq)
+        self.assertFalse(after.publication_receipts)
+        self.assertNotIn("result", after.nodes)
+
+    def test_unrelated_records_do_not_invalidate_and_receipt_replays(self):
+        reviewed, approved, options = self.reviewed_scope()
+        self.put("sun", "conditions.weather", self.tags + ["hidden"])
+        self.put("sun", "conditions.weather", ["project:fixture", "department:other"])
+        self.assertIs(self.store().publish_scoped("review", "lab-reader", reviewed,
+                                                  approved, **options), Publication.PUBLISHED)
+        self.put("snow", "conditions.weather")
+        before = self.reopen()._snapshot()
+        self.assertIs(self.store().publish_scoped("review", "lab-reader", reviewed,
+                                                  approved, **options), Publication.PUBLISHED)
+        self.assertIs(self.store().scoped_receipt_status("review", "lab-reader", reviewed,
+                                                         **options), Publication.PUBLISHED)
+        self.assertIsNone(self.store().receipt_status("review", "lab-reader", reviewed))
+        self.assertEqual(self.reopen()._snapshot().seq, before.seq)
+
+    def test_wrong_project_does_not_authorize_publication(self):
+        reviewed, approved, options = self.reviewed_scope()
+        before = self.reopen()._snapshot().seq
+        self.assertIs(self.store().publish_scoped("review", "lab-reader", reviewed, approved,
+                                                  **dict(options, project="other")), Publication.CONCEALED)
+        self.assertEqual(self.reopen()._snapshot().seq, before)
 
     def test_conflicting_peer_is_outside_first_page_on_same_pinned_revision(self):
         a = self.put("rain", "conditions.weather")
