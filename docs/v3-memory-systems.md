@@ -49,3 +49,16 @@ Next gates: real CI and end-to-end MCP tests, indexed pagination, explicit relat
 `memory_route(question, views=None, max_views=3)` explains explicit or heuristic routing without a vault read. English/Russian whole-word cues select up to four perspectives; semantic is the fallback or supporting view if space permits. Explicit views override cues. `memory_routed_context(project, question, query=None, views=None, max_views=3, limit=32, max_bytes=8000)` projects a single snapshot across those perspectives and combines unique node and directed-edge IDs, retaining the contributing view names. Ranked lists are interleaved, not globally reranked. The optional topic query avoids polluting retrieval with intent words. The complete output is bounded by one UTF-8 JSON payload budget (1,000–40,000 bytes) and at most 50 unique references. Omission counters describe the union of returned projection candidates; projection_truncated flags incomplete upstream projections. It is not a guarantee of completeness.
 
 This is a deterministic lexical heuristic, not intent inference, a token counter, or a trust/authorization mechanism. It still scans the hot graph once per selected view, uses the R05 scan limits, and can miss inflections/synonyms or candidates below the per-view cap. Git drift filtering is cached per record for this request only. No durable workspace writes, cold-object reads, external LLM calls or implicit promotion. Next: task-scoped workspace, indexed retrieval, measured token accounting and integration tests.
+
+### R07 task-scoped persistent working memory
+
+The `agent_desktop_*` tools accept an optional `task` ID. Omit it to retain the
+legacy agent-wide workspace. A task name is local to the authenticated agent;
+it is not a separate credential and cannot be used to address another agent.
+Each agent may retain eight nonempty task workspaces. Each task holds at most
+32 entries and 64 KiB of UTF-8 text, subject to the existing global encrypted
+state limit. Focus acts as a pin in task workspaces: overflow evicts the oldest
+unpinned entries, but all entries expire at their TTL, including pinned ones.
+Clearing a task does not clear its siblings or the legacy workspace.
+Consolidation proposals retain the task in their source reference and remain
+unreviewed. R07 does not implement R08 publication or R09 storage migration.
