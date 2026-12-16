@@ -305,6 +305,10 @@ class MemoryVault:
             other_magic = REVIEW_MAGIC if self._magic == MAGIC else MAGIC
             if raw.startswith(other_magic):
                 raise VaultError("mixed or unexpected journal epoch; refusing repair")
+            # Both copies were securely read. Exact ciphertext equality with
+            # the already authenticated primary does not require another replay.
+            if readings and readings[0] is not None and raw == readings[0][0]:
+                return readings[0][1]
             try:
                 readings.append((raw, self._decode(raw, key)))
             except VaultError:

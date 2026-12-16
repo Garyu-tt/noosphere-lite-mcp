@@ -46,6 +46,17 @@ class PublicationFrameTests(unittest.TestCase):
         self.assertEqual((mirror / "journal.nlv").read_bytes(), old)
         self.assertEqual((primary / "journal.nlv").read_bytes(), original)
 
+    def test_matching_mirror_replays_one_authenticated_copy(self):
+        self.vault._decide_publication(lambda _: (self.event, None))
+        fresh = self.reopen()
+        with patch.object(fresh, "_decode", wraps=fresh._decode) as decode:
+            with patch("noosphere_lite.vault._atomic_write") as write:
+                state = fresh._snapshot()
+        self.assertEqual(state.seq, 1)
+        self.assertEqual(state.publication_receipts["request"], self.event["receipt"])
+        self.assertEqual(decode.call_count, 1)
+        write.assert_not_called()
+
     def test_one_frame_keeps_receipt_out_of_public_node(self):
         self.assertEqual(self.vault._decide_publication(lambda _: (self.event, "accepted")),
                          "accepted")
