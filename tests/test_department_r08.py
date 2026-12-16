@@ -121,6 +121,18 @@ class DepartmentTests(unittest.TestCase):
             propose_department(newer, "test", "eng", refs, ["c", "d"],
                                "hypothesis", scope_complete=True)
 
+    def test_nonselected_source_and_policy_versions_bind_scope(self):
+        def proposal(refs):
+            return propose_department(self.items, "test", "eng", refs,
+                                      ["c", "d"], "hypothesis", scope_complete=True)
+        before = proposal(self.refs)
+        for updated in (SourceRef("b", "2", "p1"), SourceRef("b", "1", "p2")):
+            with self.subTest(updated=updated):
+                after = proposal(dict(self.refs, b=updated))
+                self.assertEqual(before["sources"], after["sources"])
+                self.assertNotEqual(before["review_scope_version"], after["review_scope_version"])
+                self.assertNotEqual(before["candidate_id"], after["candidate_id"])
+
     def test_sweep_matches_pairwise_oracle(self):
         import random
         rng = random.Random(1024)

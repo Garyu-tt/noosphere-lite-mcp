@@ -51,3 +51,18 @@
   authorizes a write. Existing v1 receipt bindings are not reinterpreted.
   Neither reviewed scopes nor digests are MCP client inputs. This change
   provides the comparison inputs, not the write-time enforcement.
+
+## Internal integration acceptance
+
+Independent synthetic preview: R08 #23 `49d3bb2` with journal #24
+`f92a414`, tree `d08e23360f4b48de468e004f664d3b7f9679291f`.
+Python 3.13: 227 unit tests, 7 department tests, 3 journal receipt tests.
+This verifies the hot-journal path with a test policy, not a production ACL.
+
+The preview binds the project at review time, but the published derived
+record has only a department tag. Before wiring project-scoped retrieval,
+specify durable project membership for reviewed output and test publication
+authorization and readback across projects with the same department name.
+Do not make a reviewed abstraction eligible as raw evidence implicitly.
+Cold-tier reads, multi-user MCP, hosted CI and production migration remain
+outside this acceptance.
