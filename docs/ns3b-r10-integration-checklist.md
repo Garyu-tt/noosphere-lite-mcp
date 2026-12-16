@@ -19,6 +19,23 @@ release, or merge is implied by a local preview.
   13 synthetic R09 tests passed on Python 3.11, 3.13 and 3.14; 189 full tests
   passed on system Python 3.14. This is local evidence only, not hosted CI.
 
+## SQLite runtime cross-check
+
+On the exact R06 and preview trees above, rebuilding only the matching CPython
+`_sqlite3` extension against Ubuntu SQLite 3.46.1 with `USE_URI` made the
+full suite pass: **R06 171/171** and **R07+R09 189/189** on both CPython 3.11.18
+and 3.13.18. Ubuntu Python 3.14 was unchanged and previously passed both.
+The stock standalone modules used a different, statically linked SQLite and
+remain non-passing. This is a local runtime cross-check, not a claim that the
+stock distributions or hosted CI pass.
+
+The build used the published Python source tarball matching each interpreter,
+its installed headers, and headers extracted from the Ubuntu
+`libsqlite3-dev=3.46.1-9ubuntu0.5` package (matching the host runtime).
+The rebuilt module was loaded only for the test invocation with a separate
+`PYTHONPATH`; Python and the system package installation were untouched.
+Verify the loaded module path, SQLite version and `USE_URI` before rerunning.
+
 ## Independent acceptance once an R08 head is available
 
 1. Pin A's R08 head and B's latest R09 head. Record exact base, result tree,
