@@ -4,12 +4,21 @@ The trusted caller supplies a principal-bound policy view derived solely from
 the journal revision it receives. External policies are not serialized by the
 vault lock and are not supported by this adapter. Cold placement is not wired.
 """
-from dataclasses import asdict
+from copy import deepcopy
+from dataclasses import asdict, dataclass
 from hmac import compare_digest
 
-from .provenance_r08 import Publication, SourceMetadata, SourceRef, Verdict, validate
+from .consolidation_v3 import EXCLUDED, MAX_INPUT
+from .provenance_r08 import DerivedRef, Publication, SourceMetadata, SourceRef, Verdict, validate
 from .review_binding_r08 import approval_digest
 from .vault import _stamp
+
+
+@dataclass(frozen=True)
+class DepartmentInputs:
+    records: tuple
+    refs: dict
+    scope_complete: bool
 
 
 class JournalSnapshot:
@@ -37,6 +46,47 @@ class JournalSnapshot:
             payload_available=isinstance(node.get("body"), str),
             retired=bool(node.get("archived") or node.get("status") == "stale"),
         )
+
+
+    def department_inputs(self, project, department, *, limit=256):
+        """Materialize one bounded, authorized scope, not a Router result page.
+
+        Only the trusted caller may pass scope_complete to the R08 planner.
+        This adapter supports hot journal records only. The caller must not
+        assert completeness for departments with other backing stores.
+        """
+        if not all(isinstance(s, str) and 1 <= len(s) <= 48 for s in (project, department)):
+            raise ValueError("invalid project or department")
+        if type(limit) is not int or not 1 <= limit <= MAX_INPUT:
+            raise ValueError("invalid scoped input limit")
+        tags = ("project:" + project, "department:" + department)
+        records, refs, complete = [], {}, True
+        for record_id in sorted(self._state.nodes):
+            node = self._state.nodes[record_id]
+            kind = node.get("kind", "")
+            if (not all(tag in node.get("tags", ()) for tag in tags)
+                    or node.get("archived") or node.get("status", "current") != "current"
+                    or not isinstance(kind, str) or kind in EXCLUDED or kind.startswith("evidence_")):
+                continue
+            data = self.lookup(record_id, self._principal)
+            if data is None:
+                continue
+            if kind == "derived":
+                verdict = validate(DerivedRef(record_id, data.sources), self, self._principal)
+                if verdict in (Verdict.CONCEALED, Verdict.STALE):
+                    continue
+                if verdict is Verdict.UNAVAILABLE:
+                    complete = False
+                    continue
+            if not data.payload_available or not isinstance(node.get("title"), str):
+                complete = False
+                continue
+            if len(records) == limit:
+                complete = False
+                break
+            records.append(deepcopy(node))
+            refs[record_id] = data.ref
+        return DepartmentInputs(tuple(records), refs, complete)
 
 
 class JournalReviewedStore:

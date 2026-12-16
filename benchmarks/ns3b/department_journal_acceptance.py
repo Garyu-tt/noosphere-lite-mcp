@@ -1,0 +1,101 @@
+"""Opt-in acceptance on the exact R08 + R09 merge tree (synthetic vault)."""
+from datetime import datetime, timezone
+from pathlib import Path
+import tempfile
+import unittest
+
+from noosphere_lite.department_r08 import plan_department, propose_department
+from noosphere_lite.journal_review_r09 import JournalReviewedStore
+from noosphere_lite.router_v3 import retrieve
+from noosphere_lite.vault import MemoryVault, VaultError
+
+
+class DepartmentJournalAcceptance(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="ns3b-department-scope-")
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        self.paths = home / "p", home / "m", home / "key" / "secret"
+        self.v = self.reopen()
+        self.v.initialize()
+        self.tags = ["project:fixture", "department:lab"]
+
+    def reopen(self):
+        return MemoryVault(*self.paths, allow_same_device=True, journal_epoch=2)
+
+    def put(self, value, key=None, tags=None):
+        return self.v.add("weather", value, self.tags if tags is None else tags,
+                          kind="observation", fact_key=key)["id"]
+
+    def snapshot(self):
+        def policy_at(state, principal):
+            class Policy:
+                def access_stamp(self, node):
+                    return "test-policy" if principal == "lab-reader" and "hidden" not in node["tags"] else None
+            return Policy()
+        return JournalReviewedStore(self.reopen(), policy_at).snapshot("lab-reader")
+
+    def test_conflicting_peer_is_outside_first_page_on_same_pinned_revision(self):
+        a = self.put("rain", "conditions.weather")
+        b = self.put("sun", "conditions.weather")
+        other = self.put("east", "conditions.wind")
+        hidden = self.put("fog", tags=self.tags + ["hidden"])
+        snap = self.snapshot()
+        scope = snap.department_inputs("fixture", "lab")
+        ranked = retrieve(scope.records, (), "fixture", "weather", query="weather",
+                          now=datetime(2026, 12, 17, tzinfo=timezone.utc))
+        ids = [row["id"] for row in ranked["records"]]
+        self.assertEqual(set(ids), {a, b, other})
+        pages = [[i] for i in ids]
+        weather_pages = [page for page in pages if page[0] in {a, b}]
+        first_page, peer_page = weather_pages
+        self.assertNotEqual(first_page, peer_page)
+        self.assertNotIn(hidden, scope.refs)
+        self.assertTrue(scope.scope_complete)
+        first = [row for row in scope.records if row["id"] in first_page]
+        one_page = plan_department(first, "fixture", "lab", scope.refs)
+        self.assertEqual(one_page["candidates"], [])
+        self.assertFalse(one_page["conflict_coverage_complete"])
+
+        self.v.revise(b, "rain")
+        self.assertNotEqual(snap.revision, self.snapshot().revision)
+        old_scope = snap.department_inputs("fixture", "lab")
+        self.assertEqual(old_scope, scope)
+        plan = plan_department(old_scope.records, "fixture", "lab", old_scope.refs,
+                               scope_complete=old_scope.scope_complete)
+        self.assertEqual(plan["candidates"][0]["kind"], "possible_conflict")
+        with self.assertRaisesRegex(ValueError, "unresolved disagreement"):
+            propose_department(old_scope.records, "fixture", "lab", old_scope.refs,
+                               first_page + [other], "draft", scope_complete=old_scope.scope_complete)
+
+    def test_budget_and_unclassified_are_distinct(self):
+        self.put("rain", "conditions.weather")
+        self.put("east", "conditions.wind")
+        old = self.put("old record")
+        snap = self.snapshot()
+        bounded = snap.department_inputs("fixture", "lab", limit=1)
+        self.assertFalse(bounded.scope_complete)
+        self.assertEqual(len(bounded.records), 1)
+        all_inputs = snap.department_inputs("fixture", "lab")
+        self.assertTrue(all_inputs.scope_complete)
+        self.assertIn(old, all_inputs.refs)
+        plan = plan_department(all_inputs.records, "fixture", "lab", all_inputs.refs,
+                               scope_complete=all_inputs.scope_complete)
+        self.assertTrue(plan["input_complete"])
+        self.assertFalse(plan["conflict_coverage_complete"])
+        self.assertEqual(plan["unclassified_records"], 1)
+
+    def test_fact_key_persists_across_reopen_and_revision(self):
+        record = self.put("calm", "weather.wind")
+        unclassified = self.put("no inferred key")
+        self.v.revise(record, "still calm")
+        self.assertEqual(self.reopen().read(record)["fact_key"], "weather.wind")
+        self.assertNotIn("fact_key", self.reopen().read(unclassified))
+        for bad in ("", " trailing ", "x"*129, "break\nline"):
+            with self.assertRaisesRegex(VaultError, "invalid fact_key"):
+                self.put("bad label", bad)
+        self.assertEqual(self.reopen()._snapshot().seq, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

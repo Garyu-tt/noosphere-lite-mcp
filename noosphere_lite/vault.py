@@ -410,12 +410,17 @@ class MemoryVault:
     def add(self, title: str, body: str, tags: list[str] | None = None,
             kind: str = "note", source: str = "", *,
             valid_from: str | None = None, valid_to: str | None = None,
-            observed_at: str | None = None) -> dict:
+            observed_at: str | None = None, fact_key: str | None = None) -> dict:
         if not 1 <= len(title.strip()) <= 256 or len(body) > 48_000:
             raise VaultError("invalid title/body size")
         tags = tags or []
         if len(tags) > 32 or any(len(x) > 64 for x in tags):
             raise VaultError("invalid tags")
+        if fact_key is not None and (
+            not isinstance(fact_key, str) or not 1 <= len(fact_key) <= 128
+            or not fact_key.isprintable() or fact_key != fact_key.strip()
+        ):
+            raise VaultError("invalid fact_key")
         start, end = _bounds(valid_from, valid_to)
         observed = _utc_instant(observed_at)
         when = _stamp()
@@ -424,6 +429,8 @@ class MemoryVault:
                     created=when, updated=when, recorded_at=when,
                     observed_at=observed, valid_from=start, valid_to=end,
                     archived=False, status="current")
+        if fact_key is not None:
+            node["fact_key"] = fact_key
         self._append(dict(op="put", node=node))
         return dict(id=node["id"], title=node["title"], created=when)
 
