@@ -15,7 +15,7 @@ class DepartmentTests(unittest.TestCase):
         self.items = [
             record("a", "cold generation restored", fact_key="recovery", valid_to="2026-12-01T00:00:00Z"),
             record("b", "cold generation not restored", fact_key="recovery", valid_to="2026-12-01T00:00:00Z"),
-            record("c", "unrelated"),
+            record("c", "unrelated", fact_key="background"),
             record("d", "checked after remediation", fact_key="recovery", valid_from="2026-12-01T02:00:00+02:00"),
             record("e", "outside department", "ops", fact_key="recovery"),
         ]
@@ -78,6 +78,27 @@ class DepartmentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unresolved"):
             propose_department(self.items, "test", "eng", self.refs,
                                ["c", "d"], "incomplete hypothesis", scope_complete=True)
+
+    def test_legacy_scope_is_readable_but_cannot_prove_conflict_coverage(self):
+        for key in (None, " ", 123):
+            with self.subTest(key=key):
+                items = self.items + [record("legacy", "maybe contradictory", fact_key=key)]
+                refs = dict(self.refs, legacy=SourceRef("legacy", "1", "p1"))
+                plan = plan_department(items, "test", "eng", refs, scope_complete=True)
+                self.assertTrue(plan["input_complete"])
+                self.assertFalse(plan["conflict_coverage_complete"])
+                self.assertFalse(plan["complete"])
+                self.assertEqual(plan["unclassified_records"], 1)
+                self.assertEqual(plan["candidates"][0]["kind"], "possible_conflict")
+                with self.assertRaisesRegex(ValueError, "unclassified"):
+                    propose_department(items, "test", "eng", refs, ["c", "d"],
+                                       "hypothesis", scope_complete=True)
+
+    def test_unclassified_outside_scope_does_not_change_coverage(self):
+        items = self.items + [record("other", "outside", "ops")]
+        plan = plan_department(items, "test", "eng", self.refs, scope_complete=True)
+        self.assertTrue(plan["conflict_coverage_complete"])
+        self.assertEqual(plan["unclassified_records"], 0)
 
     def test_sweep_matches_pairwise_oracle(self):
         import random

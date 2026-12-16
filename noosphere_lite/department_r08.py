@@ -60,11 +60,16 @@ def _overlapping_disagreements(members):
     return sorted(flagged, key=lambda pair: pair[1].record_id)
 
 
+def _fact_key(row):
+    key = row.get("fact_key")
+    return key if isinstance(key, str) and key.strip() else None
+
+
 def _conflicts(rows):
     groups = defaultdict(list)
     for row, ref in rows.values():
-        key = row.get("fact_key")
-        if isinstance(key, str) and key:
+        key = _fact_key(row)
+        if key is not None:
             groups[key].append((row, ref))
     result = []
     for _, members in sorted(groups.items()):
@@ -99,8 +104,12 @@ def plan_department(records, project, department, refs, limit=MAX_CANDIDATES, *,
                            "sources": [asdict(ref) for _, ref in members],
                            "requires_review": True})
     omitted = len(cases) - len(candidates)
+    unclassified = sum(_fact_key(row) is None for row, _ in rows.values())
+    coverage_complete = scope_complete and unclassified == 0
     return {"project": project, "department": department, "candidates": candidates,
-            "input_complete": scope_complete, "complete": scope_complete and omitted == 0,
+            "input_complete": scope_complete, "complete": coverage_complete and omitted == 0,
+            "conflict_coverage_complete": coverage_complete,
+            "unclassified_records": unclassified,
             "omitted_groups": omitted, "mutates_vault": False}
 
 
@@ -121,6 +130,8 @@ def propose_department(records, project, department, refs, source_ids, text, *,
     selected = set(source_ids)
     if any(selected.intersection(ref.record_id for _, ref in members) for members in _conflicts(rows)):
         raise ValueError("selected source has an unresolved disagreement; review both claims")
+    if any(_fact_key(row) is None for row, _ in rows.values()):
+        raise ValueError("authorized department has unclassified records; conflict coverage incomplete")
     sources = [asdict(rows[i][1]) for i in sorted(source_ids)]
     return {"candidate_id": _digest([project, department, sources, text]),
             "project": project, "department": department, "sources": sources, "text": text,

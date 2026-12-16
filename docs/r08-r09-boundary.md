@@ -33,3 +33,11 @@
   reorder approved values. Keep the digest internal; it binds integrity,
   not authentication. Receiving a digest from a client is not approval.
   This helper writes nothing; R09 owns receipt storage and replay semantics.
+
+- Scope completeness and conflict coverage are separate. `fact_key` is an
+  explicit, opaque, nonblank string on a visible eligible record. Never infer
+  it from titles or tags, or promote `evidence_claim` JSON automatically.
+  Legacy records without a key remain unclassified. Positive findings stay
+  available, but any in-scope unclassified record makes conflict coverage
+  incomplete and prevents proposing a new abstraction for review. Counts
+  include only eligible rows supplied by the authorized adapter.
