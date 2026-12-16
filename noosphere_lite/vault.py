@@ -15,7 +15,7 @@ import struct
 import tempfile
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -39,6 +39,8 @@ class Snapshot:
     digests: list[bytes]
     digest: bytes
     seq: int
+    publication_receipts: dict = field(default_factory=dict)
+    node_versions: dict = field(default_factory=dict)
 
 
 def _stamp() -> str:
@@ -235,6 +237,7 @@ class MemoryVault:
         if not raw.startswith(MAGIC):
             raise VaultError("unsupported or invalid journal header")
         nodes, links, digests = {}, {}, []
+        receipts, versions = {}, {}
         digest = bytes(32)
         at = len(MAGIC)
         seq = 0
@@ -254,14 +257,33 @@ class MemoryVault:
                 event = json.loads(payload)
                 if not isinstance(event, dict):
                     raise ValueError("event must be a dictionary")
-                self._apply(nodes, links, event)
+                if event.get("op") == "reviewed_publication":
+                    node, receipt = self._publication_fields(event, nodes, receipts)
+                    nodes[node["id"]] = node
+                    receipts[receipt["request_id"]] = receipt
+                    versions[node["id"]] = str(seq + 1)
+                    for ref in receipt.get("sources", ()):
+                        links[(node["id"], ref["record_id"], "derived_from")] = node.get("created")
+                else:
+                    self._apply(nodes, links, event)
+                    op = event["op"]
+                    if op in ("put", "revise"):
+                        versions[event["node"]["id"]] = str(seq + 1)
+                    elif op == "archive" and event["id"] in nodes:
+                        versions[event["id"]] = str(seq + 1)
+                    elif op in ("link", "unlink") and event["relation"] == "derived_from":
+                        versions[event["from"]] = str(seq + 1)
+                    if op in ("revise", "mark_stale"):
+                        for node_id in event["stale_ids" if op == "revise" else "ids"]:
+                            if node_id in nodes:
+                                versions[node_id] = str(seq + 1)
             except Exception as e:
                 raise VaultError(f"journal integrity/format failure at event {seq+1}") from e
             digest = hashlib.sha256(digest + frame).digest()
             digests.append(digest)
             seq += 1
             at += len(frame)
-        return Snapshot(nodes, links, digests, digest, seq)
+        return Snapshot(nodes, links, digests, digest, seq, receipts, versions)
 
     def _reconcile(self, key: bytes) -> Snapshot:
         readings = []
@@ -285,38 +307,84 @@ class MemoryVault:
                 _atomic_write(root / "journal.nlv", chosen[0])
         return chosen[1]
 
+    @staticmethod
+    def _publication_fields(event: dict, nodes: dict, receipts: dict):
+        """Check the single-frame format before append and on replay."""
+        node, receipt = event.get("node"), event.get("receipt")
+        if not isinstance(node, dict) or not isinstance(receipt, dict):
+            raise VaultError("invalid publication frame")
+        node_id = node.get("id")
+        request_id = receipt.get("request_id")
+        principal = receipt.get("principal")
+        binding = receipt.get("approval_digest")
+        if (not all(isinstance(s, str) and 1 <= len(s) <= 256
+                    for s in (node_id, request_id, principal))
+                or not isinstance(binding, str) or re.fullmatch(r"[a-f0-9]{64}", binding) is None
+                or receipt.get("record_id") != node_id
+                or node_id in nodes or request_id in receipts):
+            raise VaultError("invalid or duplicate publication frame")
+        sources = receipt.get("sources", [])
+        if (not isinstance(sources, list) or len(sources) > 4096
+                or any(not isinstance(ref, dict) or set(ref) != {"record_id", "version", "policy_version"}
+                       or not all(isinstance(value, str) and 1 <= len(value) <= 256
+                                  for value in ref.values())
+                       or ref["record_id"] not in nodes for ref in sources)):
+            raise VaultError("invalid publication sources")
+        return node, receipt
+
+    def _append_locked(self, key: bytes, state: Snapshot, event: dict) -> None:
+        """Write one frame while the caller owns the vault lock."""
+        if state.seq >= MAX_EVENTS:
+            raise VaultError("maximum event count reached")
+        if event.get("op") == "reviewed_publication":
+            self._publication_fields(event, state.nodes, state.publication_receipts)
+        payload = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode()
+        if len(payload) > MAX_BODY:
+            raise VaultError("event too large")
+        if event["op"] in ("link", "unlink"):
+            if event["from"] not in state.nodes or event["to"] not in state.nodes:
+                raise VaultError("relationship points to missing memory")
+        nonce = secrets.token_bytes(12)
+        ct = AESGCM(key).encrypt(nonce, payload,
+                AAD + (state.seq+1).to_bytes(8, "big") + state.digest)
+        frame = struct.pack(">I", len(nonce) + len(ct)) + nonce + ct
+        for root in (self.primary, self.mirror):
+            path = root / "journal.nlv"
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                with os.fdopen(fd, "ab") as f:
+                    f.write(frame)
+                    f.flush()
+                    os.fsync(f.fileno())
+            except BaseException:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+
     def _append(self, event) -> None:
         with self._lock():
             key = self._key()
             state = self._reconcile(key)
-            if state.seq >= MAX_EVENTS:
-                raise VaultError("maximum event count reached")
-            if callable(event):
-                event = event(state)
-            payload = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode()
-            if len(payload) > MAX_BODY:
-                raise VaultError("event too large")
-            if event["op"] in ("link", "unlink"):
-                if event["from"] not in state.nodes or event["to"] not in state.nodes:
-                    raise VaultError("relationship points to missing memory")
-            nonce = secrets.token_bytes(12)
-            ct = AESGCM(key).encrypt(nonce, payload,
-                    AAD + (state.seq+1).to_bytes(8, "big") + state.digest)
-            frame = struct.pack(">I", len(nonce) + len(ct)) + nonce + ct
-            for root in (self.primary, self.mirror):
-                path = root / "journal.nlv"
-                fd = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))
-                try:
-                    with os.fdopen(fd, "ab") as f:
-                        f.write(frame)
-                        f.flush()
-                        os.fsync(f.fileno())
-                except BaseException:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
-                    raise
+            self._append_locked(key, state, event(state) if callable(event) else event)
+
+    def _decide_publication(self, decide):
+        """Internal journal seam; caller verifies approval under the same lock.
+
+        The trusted callback returns (event or None, outcome). A denied or
+        no-op replay writes no frame. An I/O exception is an unknown outcome;
+        the next attempt must reconcile and inspect its receipt first.
+        """
+        with self._lock():
+            key = self._key()
+            state = self._reconcile(key)
+            event, result = decide(state)
+            if event is not None:
+                if event.get("op") != "reviewed_publication":
+                    raise VaultError("expected one publication frame")
+                self._append_locked(key, state, event)
+            return result
 
     def _snapshot(self) -> Snapshot:
         with self._lock():
