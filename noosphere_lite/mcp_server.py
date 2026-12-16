@@ -25,24 +25,24 @@ def run(vault: MemoryVault):
     persistent = PersistentDesktops(vault)
 
     @app.tool()
-    def agent_desktop_view(passport: str) -> dict:
-        return persistent.view(passport)
+    def agent_desktop_view(passport: str, task: str | None = None) -> dict:
+        return persistent.view(passport, task)
 
     @app.tool()
-    def agent_desktop_remember(passport: str, text: str, ttl: int = 600) -> dict:
-        return persistent.remember(passport, text, ttl)
+    def agent_desktop_remember(passport: str, text: str, ttl: int = 600, task: str | None = None) -> dict:
+        return persistent.remember(passport, text, ttl, task)
 
     @app.tool()
-    def agent_desktop_focus(passport: str, ids: list[str]) -> dict:
-        return persistent.focus(passport, ids)
+    def agent_desktop_focus(passport: str, ids: list[str], task: str | None = None) -> dict:
+        return persistent.focus(passport, ids, task)
 
     @app.tool()
-    def agent_desktop_clear(passport: str) -> dict:
-        return persistent.clear(passport)
+    def agent_desktop_clear(passport: str, task: str | None = None) -> dict:
+        return persistent.clear(passport, task)
 
     @app.tool()
-    def agent_desktop_propose(passport: str, entry_id: str, project: str, title: str, kind: str = 'observation') -> dict:
-        return persistent.proposal(passport, entry_id, project, title, kind)
+    def agent_desktop_propose(passport: str, entry_id: str, project: str, title: str, kind: str = 'observation', task: str | None = None) -> dict:
+        return persistent.proposal(passport, entry_id, project, title, kind, task)
 
     # Optional, explicit owner configuration. No external storage by default.
     import os
