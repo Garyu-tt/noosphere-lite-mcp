@@ -23,16 +23,26 @@ def candidate(record_id, project, source, body):
                 kind="fact", tags=["project:" + project])
 
 
+def _current_generation(root):
+    try:
+        return (root / "CURRENT").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError) as exc:
+        raise FixtureError("no published generation") from exc
+
+
 def retrieve_cold(root, key_path, project, question, *, allowed, current, now,
                   views=None, max_views=3, limit=32, max_bytes=8000):
     """Run one pinned synthetic generation; unread authorized objects set partial."""
+    root = Path(root)
+    return _retrieve_generation(root, _current_generation(root), key_path, project, question,
+                                allowed=allowed, current=current, now=now, views=views,
+                                max_views=max_views, limit=limit, max_bytes=max_bytes)
+
+
+def _retrieve_generation(root, generation, key_path, project, question, *,
+                         allowed, current, now, views, max_views, limit, max_bytes):
     if type(max_bytes) is not int or not 1000 + PARTIAL_BYTES <= max_bytes <= 40000:
         raise FixtureError("invalid Router fixture envelope budget")
-    root = Path(root)
-    try:
-        generation = (root / "CURRENT").read_text(encoding="ascii").strip()
-    except (OSError, UnicodeError) as exc:
-        raise FixtureError("no published generation") from exc
     path = _generation(root, generation)
     files = _check_manifest(path, full=False)
     index = _cold(path, key_path, files)
