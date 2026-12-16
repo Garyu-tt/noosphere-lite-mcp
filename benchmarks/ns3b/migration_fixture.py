@@ -3,7 +3,6 @@
 Non-production, single-writer fixture. SQLite metadata and the SHA-256 manifest
 are not an authorization boundary and must not be used for operator data.
 """
-import base64
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
@@ -13,7 +12,7 @@ import re
 import sqlite3
 
 from noosphere_lite.cold_index_v3 import ColdIndex, DirectoryObjects
-from noosphere_lite.vault import MemoryVault, _atomic_write, _private_dir
+from noosphere_lite.vault import MemoryVault, VaultError, _atomic_write, _private_dir
 
 
 class FixtureError(Exception):
@@ -36,10 +35,27 @@ def _digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _cold(root, key_path):
+class _CheckedObjects(DirectoryObjects):
+    def __init__(self, path, files):
+        super().__init__(path)
+        self.files = files
+
+    def get(self, key, max_bytes):
+        wanted = self.files.get("objects/" + key)
+        if wanted is None:
+            raise FixtureError("cold reference is absent from manifest")
+        data = super().get(key, max_bytes)
+        if hashlib.sha256(data).hexdigest() != wanted:
+            raise FixtureError("object checksum mismatch")
+        return data
+
+
+def _cold(root, key_path, files=None):
     vault = MemoryVault(root / "primary", root / "mirror", key_path,
                         allow_same_device=True)
-    return ColdIndex(vault, DirectoryObjects(root / "objects"))
+    directory = root / "objects"
+    backend = DirectoryObjects(directory) if files is None else _CheckedObjects(directory, files)
+    return ColdIndex(vault, backend)
 
 
 def _generation(root, generation):
@@ -48,7 +64,7 @@ def _generation(root, generation):
     return root / generation
 
 
-def _check_manifest(path):
+def _check_manifest(path, *, full=True):
     try:
         if path.is_symlink() or not path.is_dir():
             raise FixtureError("missing or nonregular generation")
@@ -60,9 +76,10 @@ def _check_manifest(path):
                 or set(files) != required | {name for name in files if re.fullmatch(
                     r"objects/[a-f0-9]{64}", name)}):
             raise FixtureError("invalid manifest inventory")
-        if any(_digest(path / name) != wanted for name, wanted in files.items()):
+        selected = files if full else required
+        if any(_digest(path / name) != files[name] for name in selected):
             raise FixtureError("artifact checksum mismatch")
-        return set(files)
+        return files
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
         raise FixtureError("invalid generation manifest") from exc
 
@@ -119,8 +136,8 @@ def read(root, key_path, department):
     except (OSError, UnicodeError) as exc:
         raise FixtureError("no published generation") from exc
     path = _generation(root, generation)
-    files = _check_manifest(path)
-    index = _cold(path, key_path)
+    files = _check_manifest(path, full=False)
+    index = _cold(path, key_path, files)
     with closing(sqlite3.connect((path / "catalog.sqlite3").absolute().as_uri() + "?mode=ro",
                                  uri=True)) as con:
         rows = con.execute(
@@ -131,15 +148,19 @@ def read(root, key_path, department):
                JOIN node a ON a.id=e.src JOIN node b ON b.id=e.dst
                WHERE a.department=? AND b.department=? ORDER BY e.src,e.dst,e.relation""",
             (department, department)).fetchall()
-    result = []
-    for node_id, source, version, pointer in rows:
-        offset, chunks = 0, []
-        while offset is not None:
-            row = index.fetch(department, pointer, offset, 40000)
-            if row["source"] != source or "objects/" + row["object_id"] not in files:
+    result, bodies = [], {}
+    with index.vault._lock():
+        metadata = index._load()
+        for node_id, source, version, pointer in rows:
+            row = metadata.get(pointer)
+            if row is None or row["project"] != department or row["source"] != source:
                 raise FixtureError("cold reference does not match the catalog")
-            chunks.append(base64.b64decode(row["data_base64"], validate=True))
-            offset = row["next_offset"]
-        result.append(dict(id=node_id, source=source, version=version,
-                           body=b"".join(chunks).decode()))
+            object_id = row["object_id"]
+            if object_id not in bodies:
+                try:
+                    bodies[object_id] = index._read(department, object_id).decode()
+                except (VaultError, UnicodeError) as exc:
+                    raise FixtureError("selected cold object failed verification") from exc
+            result.append(dict(id=node_id, source=source, version=version,
+                               body=bodies[object_id]))
     return dict(generation=generation, records=result, edges=[list(e) for e in edges])

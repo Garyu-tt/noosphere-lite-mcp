@@ -51,3 +51,29 @@ The first package is an offline engineering fixture, not a plan to copy or
 open operator data. Before any real use, require encrypted metadata and
 authenticated manifests, independent replica/key recovery, concurrency,
 actual Router ACL verification, hosted CI and reviewed rollback.
+
+## Catalog cost on synthetic WSL fixture
+
+Run `PYTHONPATH=. python benchmarks/ns3b/catalog_measure.py` from the
+repository root. The fixture has 320 records, 312 directed edges, eight
+departments and 64 encrypted objects. JSON receipts are stored beside the
+script as `catalog-measure-wsl.json` (original fixture reader) and
+`catalog-measure-wsl-after.json` (scoped reader). Runs used Ubuntu WSL,
+system CPython 3.14.4 and SQLite 3.46.1.
+
+At this scale the SQLite catalog is larger than equivalent compact JSON
+(73,728 vs 43,525 bytes). The median metadata-only read is faster
+(0.032 vs 0.126 ms), and EXPLAIN confirms the department index is used.
+These are warm processes and application-level readings, not disk timings.
+
+For the same 40 rows, the original restore reader loaded 80 complete
+encrypted payloads (5,245,120 bytes) plus hashed all objects in the
+generation (4,196,096 bytes). The scoped reader verifies metadata once,
+reads eight selected complete payloads (524,512 bytes), and checks each
+payload's manifest hash on that read. Full read medians were 81.581 and
+3.289 ms respectively; the comparison is fixture-specific, not Router
+throughput. Full inventory verification still runs before publication.
+A damaged unrelated object does not affect a healthy department read;
+reading that object or trying to publish the damaged generation fails.
+The read API still returns all bodies in the department and uses memory
+for that result. Do not treat it as a bounded production read API.

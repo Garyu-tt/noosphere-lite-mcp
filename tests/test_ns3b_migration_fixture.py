@@ -6,8 +6,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from benchmarks.ns3b.migration_fixture import FixtureError, Node, build, publish, read
+from benchmarks.ns3b.migration_fixture import FixtureError, Node, _cold, build, publish, read
+from noosphere_lite.cold_index_v3 import DirectoryObjects
 
 
 class OfflineMigrationTests(unittest.TestCase):
@@ -66,10 +68,26 @@ class OfflineMigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(FixtureError, "manifest"):
             publish(self.root, "g000002")
         self.assertEqual(read(self.root, self.key, "p")["generation"], "g000001")
-        target = next((self.root / "g000001" / "objects").iterdir())
-        target.write_bytes(b"damaged fixture")
+        generation = self.root / "g000001"
+        index = _cold(generation, self.key)
+        records = index._load()
+        other = next(r["object_id"] for r in records.values() if r["project"] == "q")
+        (index.backend.root / other).write_bytes(b"damaged fixture")
+        seen = []
+        get = DirectoryObjects.get
+
+        def counted(backend, object_id, max_bytes):
+            seen.append(object_id)
+            return get(backend, object_id, max_bytes)
+
+        with patch.object(DirectoryObjects, "get", counted):
+            self.assertEqual(len(read(self.root, self.key, "p")["records"]), 2)
+        self.assertEqual(len(seen), 1)
+        self.assertNotEqual(seen[0], other)
+        with self.assertRaisesRegex(FixtureError, "selected cold object"):
+            read(self.root, self.key, "q")
         with self.assertRaisesRegex(FixtureError, "checksum"):
-            read(self.root, self.key, "p")
+            publish(self.root, "g000001")
 
 
 if __name__ == "__main__":
