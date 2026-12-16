@@ -2,7 +2,7 @@ from dataclasses import replace
 import unittest
 
 from noosphere_lite.provenance_r08 import DerivedRef, ReviewedAbstraction, SourceRef
-from noosphere_lite.review_binding_r08 import approval_digest
+from noosphere_lite.review_binding_r08 import approval_digest, scoped_approval_digest
 
 
 class ReviewBindingTests(unittest.TestCase):
@@ -52,3 +52,13 @@ class ReviewBindingTests(unittest.TestCase):
             with self.subTest(count=len(refs)), self.assertRaises(ValueError):
                 self.digest(replace(self.review,
                             provenance=replace(self.review.provenance, sources=refs)))
+
+    def test_v2_binds_project_and_scope_without_changing_v1(self):
+        def v2(project="p1", scope="a" * 64):
+            return scoped_approval_digest("request", "reviewer", self.review,
+                                          project=project, scope_version=scope)
+        self.assertNotEqual(v2(), self.digest())
+        self.assertNotEqual(v2(), v2(project="p2"))
+        self.assertNotEqual(v2(), v2(scope="b" * 64))
+        with self.assertRaises(ValueError):
+            v2(scope="stale-token")

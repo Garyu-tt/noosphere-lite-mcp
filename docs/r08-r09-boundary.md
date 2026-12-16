@@ -41,3 +41,13 @@
   available, but any in-scope unclassified record makes conflict coverage
   incomplete and prevents proposing a new abstraction for review. Counts
   include only eligible rows supplied by the authorized adapter.
+
+- Scoped approvals use a separate v2 digest. The planner derives a scope
+  version from project/department and ID-sorted eligible visible rows with
+  logical versions, policy versions and explicit fact keys. The global
+  revision is not included. A trusted adapter recomputes this value from
+  the complete authorized scope under the same write transaction before
+  insertion; changed scope requires a fresh review. Incomplete data never
+  authorizes a write. Existing v1 receipt bindings are not reinterpreted.
+  Neither reviewed scopes nor digests are MCP client inputs. This change
+  provides the comparison inputs, not the write-time enforcement.

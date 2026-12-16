@@ -35,3 +35,17 @@ def approval_digest(request_id: str, principal: str,
     ]
     return sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
                   .encode("utf-8")).hexdigest()
+
+
+def scoped_approval_digest(request_id: str, principal: str,
+                           reviewed: ReviewedAbstraction, *, project: str,
+                           scope_version: str) -> str:
+    """Internal v2 binding, distinct from persisted v1 receipt bindings."""
+    if (type(project) is not str or not project.strip() or len(project) > 48
+            or type(scope_version) is not str or len(scope_version) != 64
+            or any(c not in "0123456789abcdef" for c in scope_version)):
+        raise ValueError("invalid reviewed scope")
+    payload = ["noosphere.review-binding.r08.v2", project, scope_version,
+               approval_digest(request_id, principal, reviewed)]
+    return sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                  .encode("utf-8")).hexdigest()

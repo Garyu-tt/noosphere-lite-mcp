@@ -113,6 +113,22 @@ def plan_department(records, project, department, refs, limit=MAX_CANDIDATES, *,
             "omitted_groups": omitted, "mutates_vault": False}
 
 
+def _review_scope_version(rows, project, department):
+    if any(_fact_key(row) is None for row, _ in rows.values()):
+        raise ValueError("authorized department has unclassified records; conflict coverage incomplete")
+    return _digest(["noosphere.department-review-scope.r08.v1", project, department,
+                    [[record_id, ref.version, ref.policy_version, _fact_key(row)]
+                     for record_id, (row, ref) in sorted(rows.items())]])
+
+
+def review_scope_version(records, project, department, refs, *, scope_complete=False):
+    """Recompute using only the eligible visible rows on one trusted snapshot."""
+    if scope_complete is not True:
+        raise ValueError("complete authorized department scope required")
+    return _review_scope_version(_records(records, project, department, refs),
+                                 project, department)
+
+
 def propose_department(records, project, department, refs, source_ids, text, *,
                        scope_complete=False):
     """Only a trusted snapshot adapter may attest full authorized scope coverage."""
@@ -130,9 +146,9 @@ def propose_department(records, project, department, refs, source_ids, text, *,
     selected = set(source_ids)
     if any(selected.intersection(ref.record_id for _, ref in members) for members in _conflicts(rows)):
         raise ValueError("selected source has an unresolved disagreement; review both claims")
-    if any(_fact_key(row) is None for row, _ in rows.values()):
-        raise ValueError("authorized department has unclassified records; conflict coverage incomplete")
+    scope_version = _review_scope_version(rows, project, department)
     sources = [asdict(rows[i][1]) for i in sorted(source_ids)]
-    return {"candidate_id": _digest([project, department, sources, text]),
+    return {"candidate_id": _digest([project, department, scope_version, sources, text]),
+            "review_scope_version": scope_version,
             "project": project, "department": department, "sources": sources, "text": text,
             "trust": "unreviewed", "requires_review": True, "mutates_vault": False}

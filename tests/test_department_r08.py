@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from noosphere_lite.department_r08 import plan_department, propose_department
+from noosphere_lite.department_r08 import plan_department, propose_department, review_scope_version
 from noosphere_lite.provenance_r08 import SourceRef
 
 
@@ -99,6 +99,27 @@ class DepartmentTests(unittest.TestCase):
         plan = plan_department(items, "test", "eng", self.refs, scope_complete=True)
         self.assertTrue(plan["conflict_coverage_complete"])
         self.assertEqual(plan["unclassified_records"], 0)
+
+    def test_review_scope_version_ignores_order_and_other_departments(self):
+        candidate = propose_department(self.items, "test", "eng", self.refs,
+                                       ["c", "d"], "hypothesis", scope_complete=True)
+        scope = candidate["review_scope_version"]
+        self.assertEqual(scope, review_scope_version(reversed(self.items[:-1]),
+                         "test", "eng", self.refs, scope_complete=True))
+        with self.assertRaisesRegex(ValueError, "complete authorized"):
+            review_scope_version(self.items, "test", "eng", self.refs)
+
+    def test_new_visible_conflict_changes_scope_without_changing_sources(self):
+        candidate = propose_department(self.items, "test", "eng", self.refs,
+                                       ["c", "d"], "hypothesis", scope_complete=True)
+        newer = self.items + [record("late", "different outcome", fact_key="recovery",
+                                       valid_from="2026-12-01T00:00:00Z")]
+        refs = dict(self.refs, late=SourceRef("late", "1", "p1"))
+        self.assertNotEqual(candidate["review_scope_version"], review_scope_version(
+                            newer, "test", "eng", refs, scope_complete=True))
+        with self.assertRaisesRegex(ValueError, "unresolved"):
+            propose_department(newer, "test", "eng", refs, ["c", "d"],
+                               "hypothesis", scope_complete=True)
 
     def test_sweep_matches_pairwise_oracle(self):
         import random
