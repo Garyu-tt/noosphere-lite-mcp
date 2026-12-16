@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import asdict
 import re
 
-from .consolidation_v3 import MAX_CANDIDATES, MAX_GROUP, MAX_INPUT, _digest, _scope
+from .consolidation_v3 import MAX_CANDIDATES, MAX_GROUP, MAX_INPUT, _digest, _scope, _scope_key
 from .provenance_r08 import SourceRef
 
 DEPARTMENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
@@ -41,25 +41,41 @@ def _conflicts(rows):
             if len({row["body"] for row, _ in members}) > 1]
 
 
-def plan_department(records, project, department, refs, limit=MAX_CANDIDATES):
-    """Expose possible contradictions without selecting a winner or mutating a source."""
+def plan_department(records, project, department, refs, limit=MAX_CANDIDATES, *,
+                    scope_complete=False):
+    """Plan over the authorized scope; partial pages cannot prove no disputes."""
     if type(limit) is not int or not 1 <= limit <= MAX_CANDIDATES:
         raise ValueError("invalid candidate limit")
+    if type(scope_complete) is not bool:
+        raise ValueError("invalid scope completeness")
     rows = _records(records, project, department, refs)
     groups = _conflicts(rows)
+    disputed = {ref.record_id for members in groups for _, ref in members}
+    duplicates = defaultdict(list)
+    for row, ref in rows.values():
+        if ref.record_id not in disputed:
+            duplicates[(_scope_key(row), _digest(row["body"]))].append((row, ref))
+    cases = [("possible_conflict", members) for members in groups]
+    cases.extend(("exact_duplicate", members) for _, members in sorted(duplicates.items())
+                 if len(members) > 1)
     candidates = []
-    for members in groups:
+    for kind, members in cases:
         if len(members) > MAX_GROUP or len(candidates) >= limit:
             continue
-        candidates.append({"kind": "possible_conflict", "fact_key": members[0][0]["fact_key"],
+        candidates.append({"kind": kind, "fact_key": members[0][0].get("fact_key"),
                            "sources": [asdict(ref) for _, ref in members],
                            "requires_review": True})
+    omitted = len(cases) - len(candidates)
     return {"project": project, "department": department, "candidates": candidates,
-            "omitted_groups": len(groups) - len(candidates), "mutates_vault": False}
+            "input_complete": scope_complete, "complete": scope_complete and omitted == 0,
+            "omitted_groups": omitted, "mutates_vault": False}
 
 
-def propose_department(records, project, department, refs, source_ids, text):
-    """Propose a hypothesis; refuse to reduce a known dispute to one claim."""
+def propose_department(records, project, department, refs, source_ids, text, *,
+                       scope_complete=False):
+    """Only a trusted snapshot adapter may attest full authorized scope coverage."""
+    if scope_complete is not True:
+        raise ValueError("complete authorized department scope required")
     if (not isinstance(source_ids, (list, tuple)) or not 2 <= len(source_ids) <= MAX_GROUP
             or any(not isinstance(i, str) for i in source_ids)
             or len(source_ids) != len(set(source_ids))):
