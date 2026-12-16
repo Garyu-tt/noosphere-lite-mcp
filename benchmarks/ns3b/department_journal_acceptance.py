@@ -138,6 +138,22 @@ class DepartmentJournalAcceptance(unittest.TestCase):
         self.assertFalse(plan["conflict_coverage_complete"])
         self.assertEqual(plan["unclassified_records"], 1)
 
+    def test_body_budget_is_utf8_and_only_counts_authorized_in_scope(self):
+        for body, fact in (("é", "conditions.weather"), ("雪", "conditions.wind")):
+            self.put(body, fact)
+        self.put("far longer", "hidden.claim", self.tags + ["hidden"])
+        self.put("also longer", "elsewhere.claim", ["project:fixture", "department:other"])
+        snap = self.snapshot()
+        exact = snap.department_inputs("fixture", "lab", max_body_bytes=5)
+        self.assertTrue(exact.scope_complete)
+        self.assertEqual(len(exact.records), 2)
+        tight = snap.department_inputs("fixture", "lab", max_body_bytes=4)
+        self.assertFalse(tight.scope_complete)
+        self.assertEqual(len(tight.records), 1)
+        plan = plan_department(tight.records, "fixture", "lab", tight.refs,
+                               scope_complete=tight.scope_complete)
+        self.assertFalse(plan["conflict_coverage_complete"])
+
     def test_fact_key_persists_across_reopen_and_revision(self):
         record = self.put("calm", "weather.wind")
         unclassified = self.put("no inferred key")

@@ -13,6 +13,8 @@ from .provenance_r08 import DerivedRef, Publication, SourceMetadata, SourceRef, 
 from .review_binding_r08 import approval_digest
 from .vault import _stamp
 
+MAX_DEPARTMENT_BODY_BYTES = 4 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class DepartmentInputs:
@@ -48,7 +50,8 @@ class JournalSnapshot:
         )
 
 
-    def department_inputs(self, project, department, *, limit=256):
+    def department_inputs(self, project, department, *, limit=256,
+                          max_body_bytes=MAX_DEPARTMENT_BODY_BYTES):
         """Materialize one bounded, authorized scope, not a Router result page.
 
         Only the trusted caller may pass scope_complete to the R08 planner.
@@ -57,10 +60,12 @@ class JournalSnapshot:
         """
         if not all(isinstance(s, str) and 1 <= len(s) <= 48 for s in (project, department)):
             raise ValueError("invalid project or department")
-        if type(limit) is not int or not 1 <= limit <= MAX_INPUT:
-            raise ValueError("invalid scoped input limit")
+        if (type(limit) is not int or not 1 <= limit <= MAX_INPUT
+                or type(max_body_bytes) is not int or not 1 <= max_body_bytes <= MAX_DEPARTMENT_BODY_BYTES):
+            raise ValueError("invalid scoped input limit or body budget")
         tags = ("project:" + project, "department:" + department)
         records, refs, complete = [], {}, True
+        used_bytes = 0
         for record_id in sorted(self._state.nodes):
             node = self._state.nodes[record_id]
             kind = node.get("kind", "")
@@ -81,9 +86,11 @@ class JournalSnapshot:
             if not data.payload_available or not isinstance(node.get("title"), str):
                 complete = False
                 continue
-            if len(records) == limit:
+            body_bytes = len(node["body"].encode("utf-8"))
+            if len(records) == limit or used_bytes + body_bytes > max_body_bytes:
                 complete = False
                 break
+            used_bytes += body_bytes
             records.append(deepcopy(node))
             refs[record_id] = data.ref
         return DepartmentInputs(tuple(records), refs, complete)
