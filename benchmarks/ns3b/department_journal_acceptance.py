@@ -6,7 +6,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from noosphere_lite.department_r08 import plan_department, propose_department
+from noosphere_lite.cold_index_v3 import ColdIndex, DirectoryObjects
+from noosphere_lite.cold_placement_r09 import LocalColdPlacement
+from noosphere_lite.department_r08 import plan_department, propose_department, review_scope_version
 from noosphere_lite.journal_review_r09 import JournalReviewedStore
 from noosphere_lite.provenance_r08 import DerivedRef, Publication, ReviewedAbstraction, SourceRef
 from noosphere_lite.review_binding_r08 import scoped_approval_digest
@@ -31,7 +33,7 @@ class DepartmentJournalAcceptance(unittest.TestCase):
         return self.v.add("weather", value, self.tags if tags is None else tags,
                           kind="observation", fact_key=key)["id"]
 
-    def store(self):
+    def store(self, placement=None):
         def policy_at(state, principal):
             revoked = any(node.get("title") == "Fixture revocation" for node in state.nodes.values())
 
@@ -55,7 +57,8 @@ class DepartmentJournalAcceptance(unittest.TestCase):
                 def allows_scoped_publication(self, project, department):
                     return self.allows_scoped_read(project, department) and principal == "lab-reader"
             return Policy()
-        return JournalReviewedStore(self.reopen(), policy_at)
+        vault = self.reopen() if placement is None else placement.vault
+        return JournalReviewedStore(vault, policy_at, placement=placement)
 
     def snapshot(self, principal="lab-reader"):
         return self.store().snapshot(principal)
@@ -72,6 +75,65 @@ class DepartmentJournalAcceptance(unittest.TestCase):
         options = dict(project=project, scope_version=proposal["review_scope_version"])
         approved = scoped_approval_digest("review", principal, reviewed, **options)
         return reviewed, approved, options
+
+    def test_local_cold_reads_keep_logical_scope_and_preserve_known_conflicts(self):
+        a = self.put("rain", "conditions.weather")
+        b = self.put("sun", "conditions.weather")
+        c = self.put("east", "conditions.wind")
+        hidden_id = self.put("west", "conditions.wind", self.tags + ["hidden"])
+        hot = self.snapshot()
+        hot_rows = hot.department_inputs("fixture", "lab")
+        v0 = review_scope_version(hot_rows.records, "fixture", "lab", hot_rows.refs,
+                                  scope_complete=hot_rows.scope_complete)
+        objects = self.paths[0].parent / "objects"
+        index = ColdIndex(self.v, DirectoryObjects(objects))
+        placement = LocalColdPlacement(index)
+        c_ticket = placement.stage("fixture", c)
+        hidden_ticket = placement.stage("fixture", hidden_id)
+        self.assertTrue(placement.attach(c_ticket))
+        self.assertTrue(placement.attach(hidden_ticket))
+        with patch.object(index.backend, "get", wraps=index.backend.get) as read:
+            cold = self.store(placement).snapshot("lab-reader")
+            rows = cold.department_inputs("fixture", "lab")
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(cold.revision, hot.revision)
+        self.assertEqual(rows.refs, hot_rows.refs)
+        self.assertEqual(review_scope_version(rows.records, "fixture", "lab", rows.refs,
+                                              scope_complete=rows.scope_complete), v0)
+        self.assertNotIn(hidden_id, rows.refs)
+
+        body = objects / c_ticket.pointer.object_id
+        body.rename(body.with_suffix(".offline"))
+        with patch.object(index.backend, "get", wraps=index.backend.get) as read:
+            partial = self.store(placement).snapshot("lab-reader")
+            c_meta = partial.lookup(c, "lab-reader")
+            partial_rows = partial.department_inputs("fixture", "lab")
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(c_meta.ref, hot_rows.refs[c])
+        self.assertFalse(c_meta.payload_available)
+        self.assertFalse(partial_rows.scope_complete)
+        self.assertEqual({r["id"] for r in partial_rows.records}, {a, b})
+        plan = plan_department(partial_rows.records, "fixture", "lab", partial_rows.refs,
+                               scope_complete=partial_rows.scope_complete)
+        self.assertEqual(plan["candidates"][0]["kind"], "possible_conflict")
+        self.assertFalse(plan["conflict_coverage_complete"])
+        with self.assertRaisesRegex(ValueError, "complete authorized"):
+            review_scope_version(partial_rows.records, "fixture", "lab", partial_rows.refs,
+                                 scope_complete=partial_rows.scope_complete)
+
+    def test_cold_placement_adapter_cannot_publish_through_retained_hot_source(self):
+        reviewed, approved, options = self.reviewed_scope()
+        objects = self.paths[0].parent / "objects"
+        index = ColdIndex(self.v, DirectoryObjects(objects))
+        placement = LocalColdPlacement(index)
+        ticket = placement.stage("fixture", reviewed.provenance.sources[0].record_id)
+        self.assertTrue(placement.attach(ticket))
+        before = self.reopen()._snapshot().seq
+        self.assertIs(self.store(placement).publish_scoped("review", "lab-reader", reviewed,
+                                                             approved, **options),
+                      Publication.UNAVAILABLE)
+        self.assertEqual(self.reopen()._snapshot().seq, before)
+        self.assertFalse(self.reopen()._snapshot().publication_receipts)
 
     def test_scoped_publish_rechecks_visible_department_before_writing(self):
         reviewed, approved, options = self.reviewed_scope()

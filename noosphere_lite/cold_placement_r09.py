@@ -120,11 +120,18 @@ class _PlacementSnapshot:
         version = self._state.node_versions.get(record_id)
         if not isinstance(project, str) or not version or not _eligible(node, project) or not allows(node):
             return None
+        return self._authorized_body(record_id, project=project)
+
+    def _authorized_body(self, record_id, *, project=None):
+        """Resolve after the caller has checked this pinned record's policy."""
+        node = self._state.nodes[record_id]
+        version = self._state.node_versions[record_id]
         row = self._rows.get(record_id)
-        if row is None or row[0] != version or row[1].project != project:
-            return PlacedBody(record_id, version, node["body"], "hot")
+        if row is None or row[0] != version or (project is not None and row[1].project != project):
+            body = node.get("body")
+            return PlacedBody(record_id, version, body if isinstance(body, str) else None, "hot")
         try:
-            body = self._cold.restore_staged_body(project, row[1])
+            body = self._cold.restore_staged_body(row[1].project, row[1])
         except (VaultError, UnicodeError):
             body = None
         return PlacedBody(record_id, version, body, "cold")

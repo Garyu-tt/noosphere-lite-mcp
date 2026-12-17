@@ -2,7 +2,8 @@
 
 The trusted caller supplies a principal-bound policy view derived solely from
 the journal revision it receives. External policies are not serialized by the
-vault lock and are not supported by this adapter. Cold placement is not wired.
+vault lock and are not supported by this adapter. Optional local cold placement
+is read-only; publication using a placed snapshot is not enabled.
 """
 from copy import deepcopy
 from dataclasses import asdict, dataclass
@@ -24,13 +25,22 @@ class DepartmentInputs:
 
 
 class JournalSnapshot:
-    def __init__(self, state, principal, policy):
+    def __init__(self, state, principal, policy, *, placement=None):
         self._state, self._principal, self._policy = state, principal, policy
+        self._placement, self._payloads = placement, {}
         self.revision = state.digest.hex()
         self._sources = {
             r["record_id"]: tuple(SourceRef(**ref) for ref in r.get("sources", ()))
             for r in state.publication_receipts.values()
         }
+
+    def _authorized_body(self, record_id):
+        node = self._state.nodes[record_id]
+        if self._placement is None:
+            return node.get("body")
+        if record_id not in self._payloads:
+            self._payloads[record_id] = self._placement._authorized_body(record_id).body
+        return self._payloads[record_id]
 
     def lookup(self, record_id, principal):
         if principal != self._principal:
@@ -45,7 +55,7 @@ class JournalSnapshot:
         return SourceMetadata(
             SourceRef(record_id, version, stamp),
             self._sources.get(record_id, ()),
-            payload_available=isinstance(node.get("body"), str),
+            payload_available=isinstance(self._authorized_body(record_id), str),
             retired=bool(node.get("archived") or node.get("status") == "stale"),
         )
 
@@ -101,12 +111,13 @@ class JournalSnapshot:
             if not data.payload_available or not isinstance(node.get("title"), str):
                 complete = False
                 continue
-            body_bytes = len(node["body"].encode("utf-8"))
+            body = self._authorized_body(record_id)
+            body_bytes = len(body.encode("utf-8"))
             if len(records) == limit or used_bytes + body_bytes > max_body_bytes:
                 complete = False
                 break
             used_bytes += body_bytes
-            records.append(deepcopy(node))
+            records.append(dict(deepcopy(node), body=body))
             refs[record_id] = data.ref
         return DepartmentInputs(tuple(records), refs, complete)
 
@@ -114,13 +125,20 @@ class JournalSnapshot:
 class JournalReviewedStore:
     """Trusted staging adapter: no automatic approval and no default policy."""
 
-    def __init__(self, vault, policy_at):
+    def __init__(self, vault, policy_at, *, placement=None):
         self._vault, self._policy_at = vault, policy_at
+        if placement is not None and placement.vault is not vault:
+            raise ValueError("cold placement must use the same vault instance")
+        self._placement = placement
 
-    def _view(self, state, principal):
-        return JournalSnapshot(state, principal, self._policy_at(state, principal))
+    def _view(self, state, principal, *, placement=None):
+        return JournalSnapshot(state, principal, self._policy_at(state, principal),
+                               placement=placement)
 
     def snapshot(self, principal):
+        if self._placement is not None:
+            placement = self._placement.snapshot()
+            return self._view(placement._state, principal, placement=placement)
         return self._view(self._vault._snapshot(), principal)
 
     @staticmethod
@@ -156,8 +174,8 @@ class JournalReviewedStore:
         return self._receipt_status(request_id, principal, reviewed, binding, project=project)
 
     def _receipt_status(self, request_id, principal, reviewed, binding, *, project=None):
-        state = self._vault._snapshot()
-        view = self._view(state, principal)
+        view = self.snapshot(principal)
+        state = view._state
         return Publication.PUBLISHED if self._receipt_visible(
             state, view, request_id, principal, reviewed, binding, project=project,
         ) else None
@@ -199,6 +217,10 @@ class JournalReviewedStore:
         if (not isinstance(approved_digest, str) or not approved_digest.isascii()
                 or not compare_digest(approved_digest, binding)):
             return Publication.CONCEALED
+        # A caller with selected cold placement must not silently validate
+        # against old retained hot copies. This opt-in path only permits reads.
+        if self._placement is not None:
+            return Publication.UNAVAILABLE
 
         def decide(state):
             view = self._view(state, principal)
