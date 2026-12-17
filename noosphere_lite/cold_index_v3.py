@@ -3,6 +3,7 @@ Backends are operator-configured, not URLs supplied by agents.
 No automatic upload or eviction of existing memories.
 """
 from __future__ import annotations
+from dataclasses import dataclass
 import hashlib
 import hmac
 import json
@@ -70,6 +71,13 @@ class S3Objects:
         finally:
             if body is not None: body.close()
 
+@dataclass(frozen=True)
+class StagedColdBody:
+    project: str
+    object_id: str
+    size: int
+
+
 class ColdIndex:
     def __init__(self,vault,backend):
         self.vault,self.backend=vault,backend
@@ -105,6 +113,40 @@ class ColdIndex:
         except Exception as e:
             raise VaultError("cold object unavailable or damaged") from e
 
+    def _seal_object(self, key, raw):
+        nonce = secrets.token_bytes(12)
+        return nonce + AESGCM(self._key(b"object")).encrypt(nonce, raw, key.encode())
+
+    def stage_body(self, project, body):
+        """Internal R09 staging only; write/read back bytes, never publish metadata.
+
+        A separate authorized journal transaction must adopt the result against
+        the unchanged logical source. This helper never moves or deletes it.
+        """
+        if not isinstance(project, str) or not PROJECT.fullmatch(project):
+            raise VaultError("invalid project")
+        if not isinstance(body, str):
+            raise VaultError("invalid body")
+        raw = body.encode("utf-8")
+        if len(raw) > MAX_OBJECT:
+            raise VaultError("invalid object size")
+        key = self._object_id(project, raw)
+        self.backend.put(key, self._seal_object(key, raw))
+        if self._read(project, key) != raw:
+            raise VaultError("cold staged body readback mismatch")
+        return StagedColdBody(project, key, len(raw))
+
+    def restore_staged_body(self, project, pointer):
+        """Internal payload resolver; authorization belongs to the pinned caller."""
+        if (not isinstance(project, str) or not PROJECT.fullmatch(project)
+                or not isinstance(pointer, StagedColdBody) or pointer.project != project
+                or type(pointer.size) is not int or not 0 <= pointer.size <= MAX_OBJECT):
+            raise VaultError("invalid cold body reference")
+        raw = self._read(project, _id(pointer.object_id))
+        if len(raw) != pointer.size:
+            raise VaultError("cold body size mismatch")
+        return raw.decode("utf-8")
+
     def store(self,project,title,body,priority=3,source=""):
         if not isinstance(project,str) or not PROJECT.fullmatch(project):
             raise VaultError("invalid project")
@@ -123,9 +165,7 @@ class ColdIndex:
                 self._read(project,key)
                 return {**rows[record_id],"deduplicated":True}
             if not any(r["object_id"]==key for r in rows.values()):
-                nonce=secrets.token_bytes(12)
-                ciphertext=nonce+AESGCM(self._key(b"object")).encrypt(nonce,raw,key.encode())
-                self.backend.put(key,ciphertext)
+                self.backend.put(key, self._seal_object(key, raw))
             if self._read(project,key)!=raw: raise VaultError("cold readback mismatch")
             row=dict(id=record_id,object_id=key,project=project,title=title.strip(),source=source,
                      priority=priority,bytes=len(raw),recorded_at=_stamp(),trust="unreviewed")
