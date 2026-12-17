@@ -1,5 +1,6 @@
 import copy
 import unittest
+from unittest.mock import patch
 
 from noosphere_lite.department_r08 import plan_department, propose_department, review_scope_version
 from noosphere_lite.provenance_r08 import SourceRef
@@ -148,6 +149,34 @@ class DepartmentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unavailable"):
             propose_department(items, "test", "eng", self.refs, ["c", "projection"],
                                "hypothesis", scope_complete=True)
+
+    def test_direct_input_byte_budget_only_counts_eligible_utf8_bodies(self):
+        items = [record("a", "é", fact_key="a"), record("b", "雪", fact_key="b"),
+                 record("other", "outside budget", "ops"),
+                 dict(record("derived", "outside budget"), kind="derived")]
+        with patch("noosphere_lite.department_r08.MAX_DEPARTMENT_BODY_BYTES", 5):
+            self.assertTrue(plan_department(items, "test", "eng", self.refs,
+                                            scope_complete=True)["complete"])
+        with patch("noosphere_lite.department_r08.MAX_DEPARTMENT_BODY_BYTES", 4):
+            for op in (plan_department, review_scope_version):
+                with self.assertRaisesRegex(ValueError, "body budget"):
+                    op(items, "test", "eng", self.refs, scope_complete=True)
+            with self.assertRaisesRegex(ValueError, "body budget"):
+                propose_department(items, "test", "eng", self.refs, ["a", "b"],
+                                   "hypothesis", scope_complete=True)
+
+    def test_partial_cold_read_keeps_findings_but_cannot_bind_review(self):
+        prior = review_scope_version(self.items, "test", "eng", self.refs, scope_complete=True)
+        readable = [row for row in self.items if row["id"] != "c"]
+        plan = plan_department(readable, "test", "eng", self.refs, scope_complete=False)
+        self.assertFalse(plan["conflict_coverage_complete"])
+        self.assertEqual(plan["candidates"][0]["kind"], "possible_conflict")
+        with self.assertRaisesRegex(ValueError, "complete authorized"):
+            review_scope_version(readable, "test", "eng", self.refs, scope_complete=False)
+        restored = [dict(row, physical_tier="cold") if row["id"] == "c" else row
+                    for row in self.items]
+        self.assertEqual(prior, review_scope_version(restored, "test", "eng", self.refs,
+                                                    scope_complete=True))
 
     def test_sweep_matches_pairwise_oracle(self):
         import random

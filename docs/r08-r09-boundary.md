@@ -75,3 +75,9 @@ project and department and applies the test policy; mirror-failure retry
 and revocation passed. R08 now also excludes derived rows from raw evidence
 even if a different authorized adapter returns them with raw-scope tags.
 This is a planner boundary, not a substitute for access control.
+
+The direct planner also enforces a 4 MiB UTF-8 body budget for eligible
+records. This is a final guard, not a vault-memory limit. Upstream must
+mark a bounded subset or an authorized unreadable cold body as incomplete;
+the planner can show positive findings on that subset but cannot issue a
+review scope version. Physical placement does not enter the scope digest.

@@ -8,6 +8,7 @@ from .consolidation_v3 import MAX_CANDIDATES, MAX_GROUP, MAX_INPUT, _digest, _sc
 from .provenance_r08 import SourceRef
 from .vault import _bounds
 
+MAX_DEPARTMENT_BODY_BYTES = 4 * 1024 * 1024
 DEPARTMENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
 
 
@@ -24,7 +25,14 @@ def _records(records, project, department, refs):
                 yield row
 
     result = {}
+    remaining = MAX_DEPARTMENT_BODY_BYTES
     for row in _scope(scoped(), project):
+        body = row["body"]
+        if len(body) > remaining:
+            raise ValueError("department body budget exceeded; bound upstream")
+        remaining -= len(body.encode("utf-8"))
+        if remaining < 0:
+            raise ValueError("department body budget exceeded; bound upstream")
         ref = refs.get(row["id"])
         if not isinstance(ref, SourceRef) or ref.record_id != row["id"] or not ref.version or not ref.policy_version:
             raise ValueError("missing versioned source metadata")
