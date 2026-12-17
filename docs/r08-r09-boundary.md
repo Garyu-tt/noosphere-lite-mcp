@@ -81,3 +81,28 @@ records. This is a final guard, not a vault-memory limit. Upstream must
 mark a bounded subset or an authorized unreadable cold body as incomplete;
 the planner can show positive findings on that subset but cannot issue a
 review scope version. Physical placement does not enter the scope digest.
+
+### Local cold read acceptance
+
+A independently fetched draft #23 `c02b8493481a996651a16b54abb24a50f8da86f3`
+and #24 `237b35906040d8f0ad4006466b97a89ffdf8dcd9`, and merged only in a
+disposable local branch. Tree: `0213384a287fae2ac86a4a4bbf69c8c2f683b38e`.
+Run from that tree (system Python 3.13 with SQLite URI support):
+
+```sh
+export PYTHONPATH=.
+python -m unittest discover -s tests -q
+for suite in department_journal_acceptance journal_review_acceptance \
+             source_metadata_acceptance publication_acceptance; do
+    python "benchmarks/ns3b/$suite.py" -q || exit
+done
+```
+
+237 regular and 22 opt-in tests passed (12 department, 3 journal receipt,
+4 source metadata, 3 publication). The new local encrypted-object path
+keeps the scope version on unchanged placement, retains positive findings on
+an interrupted authorized read, and does not read a hidden object. It exercised
+the temporary directory backend only. The placement-enabled adapter stays
+read-only. Do not evict journal bodies until backup/restore of the placement
+map and objects and a tested rollback are in place. No S3, production data,
+real ACL or MCP was exercised.
