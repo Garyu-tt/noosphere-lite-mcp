@@ -106,3 +106,10 @@ the temporary directory backend only. The placement-enabled adapter stays
 read-only. Do not evict journal bodies until backup/restore of the placement
 map and objects and a tested rollback are in place. No S3, production data,
 real ACL or MCP was exercised.
+
+On a disposable preview with R09 #24 `77491c5`, run the A-owned restore
+regression with `PYTHONPATH=. python benchmarks/ns3a/dreamer_restore_acceptance.py -q`.
+It compares the Dreamer plan, source refs and candidate/scope binding before
+placement and on a verified isolated restored copy. It then makes one object
+unavailable on the copy only: preflight refuses it, previously visible
+disputes remain, and the reader cannot propose. This is not production rollback.
