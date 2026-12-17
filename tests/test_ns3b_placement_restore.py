@@ -63,3 +63,36 @@ class PlacementRestoreTests(unittest.TestCase):
         self.assertFalse(obj.exists())
         self.assertEqual(inspect_frozen_placement_backup(open_placement(self.original)),
                          self.original_receipt)
+
+    def test_hot_only_restart_does_not_reactivate_old_cold_placement(self):
+        # Simulate disabling placement on an isolated recovered copy. Keep the
+        # sidecar and cold bytes intact for a later explicit re-enable.
+        cold_before = self.restored.snapshot()
+        before = {rid: cold_before.body("fixture", rid, allows=lambda _: True)
+                  for rid in self.ids}
+        obj = self.restore / "objects" / self.pointer.object_id
+        sealed_map = self.restored.path.read_bytes()
+        sealed_body = obj.read_bytes()
+        hot = MemoryVault(self.restore / "p", self.restore / "m",
+                          self.restore / "key" / "secret",
+                          allow_same_device=True, journal_epoch=2)
+        for rid in self.ids:
+            self.assertEqual(hot.read(rid)["id"], before[rid].record_id)
+            self.assertEqual(hot.read(rid)["body"], before[rid].body)
+            hot.revise(rid, "Revised while operating hot-only")
+
+        restarted = open_placement(self.restore)
+        cold_after = restarted.snapshot()
+        for rid in self.ids:
+            source = cold_after.body("fixture", rid, allows=lambda _: True)
+            self.assertEqual((source.record_id, source.tier, source.body),
+                             (rid, "hot", "Revised while operating hot-only"))
+            self.assertNotEqual(source.logical_version, before[rid].logical_version)
+        self.assertEqual(restarted.path.read_bytes(), sealed_map)
+        self.assertEqual(obj.read_bytes(), sealed_body)
+        with self.assertRaisesRegex(VaultError, "does not match the saved"):
+            inspect_frozen_placement_backup(restarted, expected=self.original_receipt)
+        current = inspect_frozen_placement_backup(restarted)
+        self.assertEqual((current.source_count, current.object_count), (0, 0))
+        self.assertEqual(inspect_frozen_placement_backup(open_placement(self.original)),
+                         self.original_receipt)
