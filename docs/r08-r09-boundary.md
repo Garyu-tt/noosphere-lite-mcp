@@ -66,3 +66,12 @@ authorization and readback across projects with the same department name.
 Do not make a reviewed abstraction eligible as raw evidence implicitly.
 Cold-tier reads, multi-user MCP, hosted CI and production migration remain
 outside this acceptance.
+
+Second independent preview: R08 `39c9fc1` + journal `07f5aba`, tree
+`cc7a1f4382de341d4236249a562c91ce2181295b`. System Python 3.13:
+228 unit tests and 20 opt-in checks (10 department, 3 journal receipt,
+4 source metadata, 3 publication). The internal projection now retains
+project and department and applies the test policy; mirror-failure retry
+and revocation passed. R08 now also excludes derived rows from raw evidence
+even if a different authorized adapter returns them with raw-scope tags.
+This is a planner boundary, not a substitute for access control.

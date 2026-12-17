@@ -19,7 +19,8 @@ def _records(records, project, department, refs):
         for i, row in enumerate(records, 1):
             if i > MAX_INPUT:
                 raise ValueError("input exceeds batch budget; paginate upstream")
-            if "department:" + department in row.get("tags", ()):
+            # Reviewed output stays a projection, not raw department evidence.
+            if row.get("kind") != "derived" and "department:" + department in row.get("tags", ()):
                 yield row
 
     result = {}

@@ -133,6 +133,22 @@ class DepartmentTests(unittest.TestCase):
                 self.assertNotEqual(before["review_scope_version"], after["review_scope_version"])
                 self.assertNotEqual(before["candidate_id"], after["candidate_id"])
 
+    def test_reviewed_projections_do_not_enter_raw_department_evidence(self):
+        before = plan_department(self.items, "test", "eng", self.refs, scope_complete=True)
+        proposal = propose_department(self.items, "test", "eng", self.refs,
+                                      ["c", "d"], "hypothesis", scope_complete=True)
+        outputs = [
+            dict(record("projection", "apparently contradicts d", fact_key="recovery"), kind="derived"),
+            dict(record("older-output", "no classification"), kind="derived"),
+        ]
+        items = self.items + outputs
+        self.assertEqual(before, plan_department(items, "test", "eng", self.refs, scope_complete=True))
+        self.assertEqual(proposal, propose_department(items, "test", "eng", self.refs,
+                         ["c", "d"], "hypothesis", scope_complete=True))
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            propose_department(items, "test", "eng", self.refs, ["c", "projection"],
+                               "hypothesis", scope_complete=True)
+
     def test_sweep_matches_pairwise_oracle(self):
         import random
         rng = random.Random(1024)
