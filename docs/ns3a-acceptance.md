@@ -14,6 +14,18 @@ local merge produced tree `8d2fde8d641b53f8b057087adeac8b04dca30cd7`.
 241 regular tests, 22 B opt-in tests, and one A opt-in test passed.
 The regular suite of #21 was also run separately, not inferred from the merge.
 
+## Repeat the offline checks
+
+```sh
+bash benchmarks/ns3a/replay_memory_acceptance.sh /usr/bin/python3
+```
+
+The script uses a fresh temporary Git repository, fetches the pinned inputs,
+and refuses to run the integration suite if its merge tree differs from the
+recorded tree. SQLite must honor URI parameters for `ATTACH`, including
+read-only mode. Network access to GitHub is needed for the fetch. The
+script does not update GitHub, run hosted CI, or contact staging.
+
 ## Staging exit criteria
 
 1. Use disposable copies and two test identities in two projects with the
