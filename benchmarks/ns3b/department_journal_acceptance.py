@@ -1,8 +1,10 @@
 """Opt-in acceptance on the exact R08 + R09 merge tree (synthetic vault)."""
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from noosphere_lite.department_r08 import plan_department, propose_department
 from noosphere_lite.journal_review_r09 import JournalReviewedStore
@@ -31,6 +33,8 @@ class DepartmentJournalAcceptance(unittest.TestCase):
 
     def store(self):
         def policy_at(state, principal):
+            revoked = any(node.get("title") == "Fixture revocation" for node in state.nodes.values())
+
             class Policy:
                 def access_stamp(self, node):
                     project = {"lab-reader": "fixture", "other-reader": "other"}.get(principal)
@@ -44,7 +48,7 @@ class DepartmentJournalAcceptance(unittest.TestCase):
                     return principal == "lab-reader" and department == "lab"
 
                 def allows_scoped_read(self, project, department):
-                    return department == "lab" and (
+                    return not revoked and department == "lab" and (
                         (principal, project) in (("lab-reader", "fixture"), ("other-reader", "other"))
                     )
 
@@ -117,6 +121,32 @@ class DepartmentJournalAcceptance(unittest.TestCase):
         self.assertNotIn("result", self.snapshot().department_inputs("fixture", "lab").refs)
         self.v.revise(reviewed.provenance.sources[0].record_id, "snow")
         self.assertIsNone(self.snapshot().read_scoped_result("fixture", "lab", "result"))
+
+    def test_scoped_receipt_survives_mirror_error_but_not_scope_revocation(self):
+        reviewed, approved, options = self.reviewed_scope()
+        normal_open = os.open
+
+        def mirror_fault(path, flags, *args, **kwargs):
+            if flags & os.O_APPEND and Path(path) == self.paths[1] / "journal.nlv":
+                raise OSError("test mirror unavailable")
+            return normal_open(path, flags, *args, **kwargs)
+
+        with patch("noosphere_lite.vault.os.open", side_effect=mirror_fault):
+            with self.assertRaisesRegex(OSError, "test mirror unavailable"):
+                self.store().publish_scoped("review", "lab-reader", reviewed, approved, **options)
+        self.assertIs(self.store().publish_scoped("review", "lab-reader", reviewed,
+                                                  approved, **options), Publication.PUBLISHED)
+        state = self.reopen()._snapshot()
+        self.assertEqual((state.seq, len(state.publication_receipts)), (3, 1))
+        self.assertEqual(state.nodes["result"]["review_project"], "fixture")
+        self.v.add("Fixture revocation", "deny scoped access")
+        self.assertIsNone(self.snapshot().read_scoped_result("fixture", "lab", "result"))
+        self.assertIsNone(self.store().scoped_receipt_status("review", "lab-reader",
+                                                            reviewed, **options))
+        self.assertIs(self.store().publish_scoped("review", "lab-reader", reviewed,
+                                                  approved, **options), Publication.CONCEALED)
+        after = self.reopen()._snapshot()
+        self.assertEqual((after.seq, len(after.publication_receipts)), (4, 1))
 
     def test_scoped_read_permission_does_not_authorize_write_in_same_named_department(self):
         reviewed, approved, options = self.reviewed_scope("other", "other-reader")
