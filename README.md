@@ -1,221 +1,119 @@
-# Noosphere Lite MCP
+[**English**](README.md) · [Русский](README.ru.md) · [Українська](README.uk.md)
 
-**Память для ИИ, которой не нужно помещаться в контекстное окно.**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/noosphere-banner-dark.svg">
+  <img alt="Noosphere — memory with provenance" src="docs/assets/brand/noosphere-banner-light.svg" width="100%">
+</picture>
 
-*Автор — Garyu-tt · Версия 0.3.0 · Linux / Python / MCP · GNU GPLv3*
+[![Stage: experimental](https://img.shields.io/badge/stage-experimental-66519A?style=flat-square)](docs/public/STATUS.md)
+[![Interface: MCP](https://img.shields.io/badge/interface-MCP-14678D?style=flat-square)](docs/public/GETTING_STARTED.md)
+[![License: GPL-3.0+](https://img.shields.io/badge/license-GPL--3.0%2B-485E76?style=flat-square)](LICENSE)
 
-[English documentation](README_EN.md)
+**Local-first agent memory: a knowledge graph, encrypted history and explicit source provenance.**
 
----
+[Documentation](docs/README.md) · [Current status](docs/public/STATUS.md) · [Roadmap](docs/public/ROADMAP.md) · [Releases](https://github.com/Garyu-tt/noosphere-lite-mcp/releases) · [Mikoshi](https://github.com/Garyu-tt/mikoshi)
 
-## Что это вообще такое?
+## Why I am building Noosphere
 
-Представь: ты несколько недель разрабатываешь проект с нейросетью. Вы находите ошибки, принимаете решения, меняете архитектуру, проверяете гипотезы. А потом начинается новый диалог, и половину проделанной работы приходится объяснять заново.
+I want work to survive the end of a conversation. Decisions need their reasons;
+conclusions need their sources; a changed source should make its dependants
+visible. Noosphere keeps that history outside the model and retrieves a bounded
+part when an agent needs it. A context window becomes a working surface, while
+the records remain available for the next task.
 
-**Noosphere Lite — долговременная память, которая живёт отдельно от агента.** Это не ещё одна языковая модель, не бесконечный чат и не каталог текстовых файлов. Это хранилище знаний, их истории и взаимосвязей. Агент подключается к нему через MCP, получает ровно ту информацию, которая нужна в текущий момент, и продолжает работу.
+I am **Mirbi (Garyu-tt)**, founder and author of the concept and architectural
+direction. I set requirements, trust boundaries and verification criteria.
+LLMs and several independent AI agents assist with implementation, research,
+optimization, debugging and testing. I invest substantial personal funds,
+compute and time in this human-led method. A result earns trust through
+reproducible checks and review; [credits preserve the origin of the work](docs/public/CREDITS.md).
 
-Память принадлежит не конкретной сессии. Один агент сохранил решение сегодня; другой может найти его через неделю. Не нужно пытаться запихнуть в промпт весь архив: **контекстное окно становится рабочим столом, а не складом.**
+## The implemented core
 
-## Что умеет Lite
+The default branch packages **Lite 0.3.0** for Linux and Python 3.11+.
+It exposes **22 stdio MCP tools**; it requires neither a model nor a GPU to store
+and retrieve memory. See [the tool reference and setup](docs/public/GETTING_STARTED.md).
 
-### Память по требованию
-
-У агента есть несколько способов вспомнить необходимое: найти подходящие записи, получить краткие результаты, прочитать одну запись целиком, пройти по связанным узлам или собрать ограниченный объём контекста под задачу. Всё остальное в контекст не попадает.
-
-### Граф вместо мешка заметок
-
-Каждая запись — отдельный узел: идентификатор, заголовок, текст, тип, теги, ссылка на источник и время изменений. Узлы можно связывать именованными направленными отношениями: например, **related**, **supports**, **blocks**, **derived_from**.
-
-По графу можно ходить на глубину от одного до трёх переходов. Содержимое записей не обязано загружаться вместе с картой связей. Можно сначала найти путь, а затем открыть нужный узел.
-
-### Каскадное устаревание
-
-Это важнее, чем кажется. Если однажды сохранённый факт изменился, старые выводы, построенные на нём, нельзя продолжать выдавать как актуальные.
-
-Пример:
-
-    Измерение A
-       ↑ derived_from
-    Вывод B
-       ↑ derived_from
-    Решение C
-
-Если пересмотреть A, Lite автоматически пометит B и C как **stale** — «требует повторной проверки». Если явно признать A недостоверным, устареет вся цепочка: A, B и C. История при этом остаётся на месте.
-
-Система не пытается самостоятельно придумать новую истину и не удаляет неудобные результаты. Она честно сообщает агенту: «этот вывод опирался на сведения, которые уже изменились».
-
-Каскад работает по **явным** связям derived_from. Lite пока не угадывает такие зависимости самостоятельно. Статус **current** означает «не помечено устаревшим», а не «достоверность доказана».
-
-### История изменений
-
-Ноосфера не должна забывать, *почему* возникло то или иное решение. Новые изменения записываются событиями, а предыдущие состояния остаются в истории. Даже архивация не уничтожает старую запись из зашифрованного журнала — лишь скрывает её из обычной выдачи.
-
-Поэтому память подходит не только для хранения ответов, но и для накопления опыта: наблюдение → вывод → решение → пересмотр.
-
-### Хранение: отдельно граф, отдельно события
-
-Внутри Lite четыре слоя:
-
-    ИИ-агент
-        │ MCP-запрос
-        ▼
-    Поиск и выборка контекста
-        │
-        ▼
-    Рабочий граф в оперативной памяти
-        │
-        ▼
-    Зашифрованный журнал событий
-        ├─ основная копия
-        └─ зеркальная копия
-
-В постоянном хранилище используется собственный **бинарный журнал NLV1**, зашифрованный с AES-256-GCM. В нём последовательно фиксируются события: создание записи, связь, изменение, устаревание, архивация.
-
-Рабочий граф восстанавливается в оперативной памяти. Постоянного открытого JSON-файла с полезными данными или незашифрованного поискового индекса нет.
-
-Это сознательно простой движок: поиск пока **лексический**, а не векторный. С версии 0.3.0 есть экспериментальный read-only поиск возможных связей между уже сохранёнными заметками; он не подтверждает факты и не создаёт связи автоматически. Эмбеддинги, нейронное извлечение смысла и автоматическое понимание противоречий — направления развития, а не функции версии 0.3.0.
-
-### Защита и две копии
-
-Каждое событие аутентифицируется и связывается с предыдущим через хеш. Изменение или повреждение журнала обнаруживается при чтении. Две копии сверяются; если одна повреждена или отстала, её можно восстановить по исправной.
-
-По умолчанию копии должны находиться **на разных файловых системах**. Ключ шифрования хранится отдельно, с доступом только владельцу. Ключ тоже необходимо безопасно резервировать: потеря всех его экземпляров означает потерю доступа ко всей памяти.
-
-Два зеркала не заменяют независимую внешнюю резервную копию. А если злоумышленник получил доступ к работающей пользовательской сессии и ключу, шифрование диска уже не решает проблему за тебя.
-
-### Универсальный интерфейс
-
-Lite работает локально на Linux и не требует облака, GPU или собственной нейросети. Агент получает память через MCP. В комплекте локальный сервер **stdio**, без открытого HTTP-порта, запуска команд и доступа к произвольным файлам компьютера.
-
-Это память для совместимого агента, а не агент, который тайком управляет системой.
-
-## Как это выглядит в работе
-
-Ты сохранил решение о конфигурации сервера и связал его с исходным тестом. Через месяц новый агент возвращается к проекту: находит решение, открывает его источник и связанные заметки, восстанавливает ход мысли.
-
-А если исходный тест за это время оказался неправильным, все выводы, которые явно от него зависели, уже будут помечены для перепроверки.
-
-**Смысл не в том, чтобы помнить больше текста. Смысл — не терять причинно-следственные связи между уже проделанными действиями.**
-
-## Установка на Linux
-
-Нужен Python 3.11 или новее.
-
-    git clone https://github.com/Garyu-tt/noosphere-lite-mcp.git
-    cd noosphere-lite-mcp
-    python3 -m venv .venv
-    source .venv/bin/activate
-    pip install -e .
-
-Подключи две независимые файловые системы под хранилище и настрой пути:
-
-    export NSL_PRIMARY=/mnt/storage-a/noosphere-lite
-    export NSL_MIRROR=/mnt/storage-b/noosphere-lite
-    export NSL_KEY_FILE="$HOME/.config/noosphere-lite/key"
-
-    python -m noosphere_lite init
-    python -m noosphere_lite status
-    python -m noosphere_lite mcp
-
-Каталоги хранилища должны иметь права 0700; ключ и журналы — 0600. Инициализация не перезаписывает существующие журналы.
-
-**Только для тестов на одном диске** можно указать переменную NSL_DEVELOPMENT_SAME_DEVICE=1. Это отключает проверку независимости копий и не подходит для ценных данных.
-
-### Настройка MCP-клиента
-
-Для клиентов, поддерживающих локальный stdio MCP, пример конфигурации:
-
-    {
-      "mcpServers": {
-        "noosphere-lite": {
-          "command": "/absolute/path/noosphere-lite-mcp/.venv/bin/python",
-          "args": ["-m", "noosphere_lite", "mcp"],
-          "env": {
-            "NSL_PRIMARY": "/mnt/storage-a/noosphere-lite",
-            "NSL_MIRROR": "/mnt/storage-b/noosphere-lite",
-            "NSL_KEY_FILE": "/home/you/.config/noosphere-lite/key"
-          }
-        }
-      }
-    }
-
-Это пример для совместимых локальных MCP-хостов. Интерфейс ChatGPT может требовать отдельно поддерживаемый мост; конфигурация stdio сама по себе не устанавливает облачный коннектор.
-
-### Зашифрованные брифинги и карточки файлов (R02)
-
-Новые инструменты [memory_briefing и memory_by_source](docs/encrypted-briefings-r02.md) работают **непосредственно с уже зашифрованными журналами NLV1**, без создания открытого поискового индекса. Для выборки заметок укажи явный тег `project:my-app` и тип `negative`, `invariant`, `open_loop`, `decision` или `fact`. Поиск по пути сравнивает только сохранённую строку `source`; он не читает исходник и не подтверждает его актуальность. Подтверждение совпадения с JSON-источником выполняется существующим Evidence Gate, но оно не доказывает истинность факта. Теги проекта — фильтр, а не система прав доступа.
-
-
-## 18 инструментов MCP
-
-| Инструмент | Что делает |
+| Mechanism | What it does |
 | --- | --- |
-| **memory_add** | Сохраняет заметку, факт, решение или задачу |
-| **memory_search** | Ищет подходящие воспоминания |
-| **memory_suggest_links** | Предлагает непроверенные связи по пересечению значимых терминов и тегов; ничего не записывает |
-| **memory_read** | Возвращает конкретную запись целиком |
-| **memory_context** | Собирает ограниченный контекст для задачи |
-| **memory_link / memory_unlink** | Создаёт и удаляет типизированные связи |
-| **memory_neighborhood** | Обходит соседние узлы |
-| **memory_revise** | Обновляет запись и помечает зависимые выводы как устаревшие |
-| **memory_invalidate** | Запускает каскадное устаревание от выбранной записи |
-| **memory_archive** | Скрывает запись, не стирая историю |
-| **memory_status** | Проверяет журналы и статистику |
-| **memory_evidence_source_add / memory_evidence_propose** | Записывает источник JSON и предлагает проверяемое по нему, но ещё не подтверждённое утверждение |
-| **memory_evidence_reject / memory_evidence_context** | Фиксирует отклонения, выдаёт только согласованные с источниками кандидаты и показывает противоречия |
-| **memory_briefing** | Собирает ограничения, незавершённую работу и факты по проекту в рамках зашифрованной памяти |
-| **memory_by_source** | Находит карточки по точной строке пути исходника, не обращаясь к файловой системе |
+| Knowledge graph | Notes, decisions, tasks and sources with typed directed links; bounded search, neighborhoods and task context. |
+| History and staleness | Append-only revisions; explicit `derived_from` links propagate staleness. Archive hides a record without erasing its history. |
+| Encrypted storage | AES-256-GCM event journal, authenticated mirror reconciliation and an in-memory working graph. The core creates no persistent plaintext search index. |
+| Evidence context | Source-matched observations, conflict flags and strict retrieval that withholds unsupported candidates. Source equality does not prove a claim true. |
+| Git drift | Anchors to operator-approved local repositories; checks changed source without running project code or fetching remotes. |
+| Project briefings | Scoped constraints, decisions and open work. Project tags organize retrieval; they are not access controls. |
 
-## Эксперимент: обучаемые веса связей (R04)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/noosphere-architecture-dark.svg">
+  <img alt="Noosphere core, mirrored journal and separate research paths" src="docs/assets/brand/noosphere-architecture-light.svg" width="100%">
+</picture>
 
-В каталоге [examples/reviewed_plasticity](examples/reviewed_plasticity/README.md) опубликован отдельный Python-пример весов графа с **независимым подтверждением результатов**, SHA-256 доказательств, разреженным накоплением полезности и откатом. **Это opt-in reference implementation, не функция ядра Lite 0.3.0**: оно не изменяет зашифрованные NLV1-журналы и не обучает веса LLM. Для реальной работы нужен доверенный интегратор с аутентификацией агентов и QA; его SQLite-sidecar хранит метаданные без шифрования.
+Search is lexical. Dependencies are explicitly linked. “Current” means not
+flagged stale, rather than independently verified. The journal is single-host,
+single-writer and currently capped at **150,000 events**, not graph nodes.
+These limits belong to this implementation, not to the wider research direction.
+[Source contracts and limits](docs/public/STATUS.md).
 
-## Эксперимент: проверяемая временная память (R01)
+## Run locally
 
-В [examples/memory_synthesis](examples/memory_synthesis/README.md) опубликована **отдельная экспериментальная реализация** привязки фактов к исходным файлам, SHA-256/Git, времени действия утверждений, безопасного явного вытеснения старых версий, проверки цитат, негативных правил, коротких брифингов и FTS5-поиска. [Каталог 27 исследовательских идей](docs/research-memory-candidates-2026-11-08.md) сохраняет атрибуцию и ограничения лицензий Agents Remember, Daimon, Primnox и Engram.
+```bash
+git clone https://github.com/Garyu-tt/noosphere-lite-mcp.git
+cd noosphere-lite-mcp
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e .
 
-**Это не часть зашифрованного ядра Lite 0.3.0:** пример использует незашифрованный SQLite и не предназначен для приватных данных. Внутренние форумы, агенты, секреты и административные функции профессиональной версии в публичный репозиторий не переносятся.
+export NSL_PRIMARY=/mnt/storage-a/noosphere-lite
+export NSL_MIRROR=/mnt/storage-b/noosphere-lite
+export NSL_KEY_FILE="$HOME/.config/noosphere-lite/key"
+python -m noosphere_lite init
+python -m noosphere_lite status
+python -m noosphere_lite mcp
+```
 
-## Чего пока нет
+Use two mounted filesystems for the journal paths; the default check enforces
+that separation. Keep an independently secured backup of the encryption key.
+Mirrors do not replace offline/offsite backups. For disposable local tests only,
+`NSL_DEVELOPMENT_SAME_DEVICE=1` bypasses the filesystem check.
+[MCP host configuration and verification](docs/public/GETTING_STARTED.md).
 
-В дальнейших версиях хочется добавить автоматическое обнаружение зависимостей, векторный и семантический поиск, уровни значимости памяти, управление давностью и сроками хранения, согласование конфликтующих источников, уплотнение истории, разделение прав между агентами и внешние резервные копии.
+## Current evidence
 
-**В 0.3.0 этого пока нет.** Текущий движок рассчитан на один хост и одного пишущего процесса с блокировкой, а не на распределённый кластер. Журнал при запросах перечитывается, поэтому большие базы потребуют отдельной оптимизации. Текущий лимит — 150 000 событий, а не 150 000 узлов.
+**18 December 2026:** default main
+[`b0f4b547`](https://github.com/Garyu-tt/noosphere-lite-mcp/commit/b0f4b547c76182797ab7138423145e14a6ab77df).
+The audit reproduced **137 tests, OK** on Linux/Python 3.13.5 with a URI-capable
+SQLite build and the documented import path. The default-head hosted evidence
+workflow failed; later green runs on draft branches do not replace that result.
+[Exact commands, environment and CI record](docs/public/STATUS.md).
 
-## Проверка
+## Research and active branches
 
-    python -m unittest discover -s tests -v
+| Work | Scope and present boundary |
+| --- | --- |
+| [Federated evidence](docs/FEDERATED_EVIDENCE_R04.md), [CodeContext](docs/CODE_CONTEXT_R05.md), [CodeTrace](docs/CODE_TRACE_R06.md) | Portable source/version and bounded static-code evidence modules on main. SQLite sidecars are separate from the encrypted vault and may contain plaintext. |
+| [Peer adapters](docs/PEER_NOOSPHERE_INTEROP_R01.md) | Read-only compatibility with two independent projects named Noosphere. No shared trust, automatic Skill execution or joint service is implied. |
+| [Reviewed graph weights](examples/reviewed_plasticity/README.md), [temporal memory](examples/memory_synthesis/README.md) | Independent examples with explicit provenance and review. Plaintext SQLite; no automatic Lite integration or changes to LLM weights. |
+| [Noosphere 3.0 drafts](docs/public/ROADMAP.md) | Priority, Cortex, Router, versioned provenance and reviewed publication work in stacked PRs #15–24. Separate temporary fixtures; no qualified live migration or production ACL integration. |
+| [OpenDot lab #25](https://github.com/Garyu-tt/noosphere-lite-mcp/pull/25) | Draft integration experiment using attributed upstream OpenDot, bounded provider calls and synthetic tasks. Connection tests are not a model-quality benchmark or a deployed core feature. |
 
-Тесты покрывают шифрование, обнаружение повреждений, восстановление копии, связи и многоуровневое каскадное устаревание. Подключение локального MCP-клиента проверено на синтетических данных.
+The [connectomics catalogue](research/connectomics-r01/README.md) preserves
+source and dataset distinctions. It does not redistribute a complete biological
+brain or establish a conscious system.
 
----
+## Ecosystem, authorship and direction
 
-**Noosphere Lite MCP — чтобы новый разговор не означал новое начало.**
+Alongside [Mikoshi](https://github.com/Garyu-tt/mikoshi)'s explicit neural-state
+research, Noosphere studies persistent knowledge and evidence.
+[Exoboot](https://github.com/Garyu-tt/exoboot) and
+[Skrillex](https://github.com/Garyu-tt/skrillex) are the systems side of the same
+project family. Cross-links express that context; each runtime's integration
+status is documented separately.
 
-*Garyu-tt · GNU GPLv3 · [English documentation](README_EN.md)*
+Next steps are reliable source freshness, reviewed retrieval/publication,
+measured scale and explicit permissions. [The roadmap](docs/public/ROADMAP.md)
+defines the acceptance gates.
 
-
-## License / Authorship
-
-Original project code in this release: **GNU GPL-3.0-or-later**. Copyright (C) 2026 [Garyu-tt](https://github.com/Garyu-tt). See [LICENSE](LICENSE) and [AUTHORS.md](AUTHORS.md). Previously published MIT-licensed versions retain their earlier permissions and existing contributors' acknowledgments.
-
-### Контекст с проверкой источника R02 (2026-11-08)
-
-Результаты обычного `memory_search` и `memory_context` явно помечаются как непроверенные заметки. Для контекста только с привязкой к исходному свидетельству используйте `memory_source_grounded_context` или `memory_context(..., source_grounded_only=true)`. Строгий режим не подмешивает старые записи; совпадение с источником не означает доказанную истинность. [Документация R02](docs/EVIDENCE_CONTEXT_R02.md).
-
-### Git-aware память R03
-
-После настройки разрешённых локальных репозиториев через `NSL_GIT_ROOTS_JSON` привязать запись к версии файла можно с `memory_git_anchor`, а проверить изменения — с `memory_git_status` или `memory_git_scan`. Строгая память не возвращает знания, чей привязанный исходный код изменён; автоматического признания исправленного кода истинным нет. [Документация](docs/GIT_DRIFT_R03.md).
-
-
-## Peer Noosphere compatibility (read-only, opt-in)
-
-The portable peer bridge can index JinNing6/Noosphere reviewed, SHA-256-addressed
-Skill releases and import a user-exported SweetSophia/noosphere Markdown ZIP.
-Observations are not verified facts, remote Skill text is never executed, and
-restricted wiki articles are excluded by default.
-
-Run: python -m noosphere_lite.peer_cli sync-skills --db /your/private/peers.sqlite3
-
-To enable two additional MCP read-only tools, set NSL_PEER_DB to the path
-of an initialized peer database. See docs/PEER_NOOSPHERE_INTEROP_R01.md.
+[Credits and acknowledgements](docs/public/CREDITS.md) ·
+[Third-party notices](docs/public/THIRD_PARTY_NOTICES.md) · [AUTHORS](AUTHORS.md).
+Original contributions are **GPL-3.0-or-later**. Previous MIT grants and the
+acknowledgement of **Noosphere Lite MCP contributors** remain intact.
