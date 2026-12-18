@@ -1,0 +1,29 @@
+# Install a single pilot app, then invite it only to the private test channel.
+# Create a separate app-level Socket Mode token with connections:write in Slack.
+# Store both tokens in the existing OpenDot vault, never in this manifest.
+display_information:
+  name: OpenDot Noosphere Lab
+  description: Isolated synthetic engineering discussions with OpenDot
+  background_color: "#203442"
+features:
+  bot_user:
+    display_name: OpenDot Noosphere Lab
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      # Fixed OpenDot agent names and emoji avatars through the same app.
+      - chat:write.customize
+      - app_mentions:read
+      - groups:history
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_mention
+      - message.groups
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false
