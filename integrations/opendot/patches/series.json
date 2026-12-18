@@ -1,0 +1,10 @@
+{
+  "upstream": "https://github.com/thinkwee/OpenDot",
+  "revision": "13b15c2378a3dcef1cdc63464f3e92eb347bf8d2",
+  "license": "MIT",
+  "patch": "noosphere-pilot.patch",
+  "sha256": "c2414a0140f33289d78488d5c24f90817c4934f0cccd3a9dfc9e763c0a98c813",
+  "scope": "Opt-in native LLM cost/loop guards and private-channel owner-only Slack pilot",
+  "runtime": "OpenDot; no replacement agent platform",
+  "peer_discussion_enabled": false
+}

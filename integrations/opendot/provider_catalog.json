@@ -1,0 +1,475 @@
+{
+  "schema_version": 1,
+  "integration_target": "OpenDot",
+  "purpose": "Secret-free provider metadata for OpenDot profiles and read-only preflight; not an agent runtime.",
+  "documentation_reviewed_on": "2026-12-18",
+  "live_verification_performed": false,
+  "specializations_are_suggestions": true,
+  "defaults": {
+    "enabled": false,
+    "free_only": true,
+    "inference_allowed": false,
+    "automatic_paid_fallback": false,
+    "automatic_top_up": false,
+    "credential_values_allowed": false,
+    "model_selection": "Explicit allowlist selected from current provider metadata after free-policy verification."
+  },
+  "providers": [
+    {
+      "slug": "gemini",
+      "display_name": "Gemini API",
+      "identity_confirmed": true,
+      "protocol": "gemini_native",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "catalog_url": "https://generativelanguage.googleapis.com/v1beta/models",
+      "catalog_public": false,
+      "catalog_status": "documented_authenticated_not_tested",
+      "credential_env": "GEMINI_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "x-goog-api-key",
+      "required_metadata": ["google_cloud_project_id", "project_billing_tier", "project_model_quotas"],
+      "alternative_endpoints": [
+        {
+          "protocol": "openai_compatible",
+          "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+          "auth_scheme": "bearer"
+        }
+      ],
+      "enabled": false,
+      "free_policy": {
+        "mode": "unbilled_project",
+        "verified": false,
+        "required_evidence": ["Key belongs to the intended project.", "The project is on Free Tier without linked paid billing.", "Selected model and requested features have a current Free Tier allowance.", "Project-wide remaining request and token quotas permit the request."],
+        "conditions": ["A free-listed model can still be billed when called from a paid project.", "Do not enable billing, grounding, paid tools, caching, Batch, or priority inference as a fallback."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "project_billing_unverified", "model_and_quota_not_verified"],
+      "specialization": "Architecture analysis, multimodal requirements and cross-checking designs.",
+      "sources": ["https://ai.google.dev/api/generate-content", "https://ai.google.dev/api/models", "https://ai.google.dev/gemini-api/docs/openai", "https://ai.google.dev/gemini-api/docs/billing", "https://ai.google.dev/gemini-api/docs/rate-limits", "https://ai.google.dev/gemini-api/docs/pricing"]
+    },
+    {
+      "slug": "openrouter",
+      "display_name": "OpenRouter",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://openrouter.ai/api/v1",
+      "catalog_url": "https://openrouter.ai/api/v1/models",
+      "catalog_public": true,
+      "catalog_status": "documented_public_not_tested",
+      "credential_env": "OPENROUTER_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["key_free_model_daily_quota", "model_allowlist", "provider_price_ceiling"],
+      "enabled": false,
+      "free_policy": {
+        "mode": "zero_price_variant",
+        "verified": false,
+        "required_evidence": ["An exact free-variant model is currently available and all applicable prices are zero.", "Per-request provider price ceilings cover prompt, completion and request charges.", "No paid model fallback, BYOK, paid plugin or automatic top-up can be used.", "The key's free-model daily allowance has remaining capacity."],
+        "conditions": ["Permit only explicitly approved :free variants; do not strip the suffix.", "A per-request fee ceiling alone does not constrain token prices.", "Free-model quotas are shared across the account and failed attempts can consume them."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "free_variant_and_price_ceiling_not_verified"],
+      "specialization": "Comparison of independent approaches and alternative design proposals.",
+      "sources": ["https://openrouter.ai/docs/api/reference/models", "https://openrouter.ai/collections/free-models", "https://openrouter.ai/docs/api/reference/limits", "https://openrouter.ai/docs/guides/routing/provider-selection"]
+    },
+    {
+      "slug": "cloudflare",
+      "display_name": "Cloudflare",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+      "catalog_url": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/models/search",
+      "catalog_public": false,
+      "catalog_status": "documented_authenticated_requires_account_id_not_tested",
+      "credential_env": "CLOUDFLARE_API_TOKEN",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["account_id", "workers_plan", "account_daily_neuron_usage", "token_permissions"],
+      "alternative_endpoints": [
+        {
+          "protocol": "cloudflare_native",
+          "base_url": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai",
+          "completion_path_template": "/run/{model}",
+          "auth_scheme": "bearer"
+        }
+      ],
+      "enabled": false,
+      "free_policy": {
+        "mode": "free_plan_hard_cap",
+        "verified": false,
+        "required_evidence": ["Account ID and token permissions identify the intended Workers AI account.", "Workers Free plan enforces rejection rather than paid overage.", "Selected model does not require a paid billing method or AI Gateway credits.", "Account-wide daily Neuron allocation has remaining capacity."],
+        "conditions": ["Workers Paid can bill usage beyond the daily free allocation.", "Do not substitute AI Gateway prepaid billing or upgrade the account.", "A local service counter cannot prove the account-wide free allowance is unused."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "account_id_unconfirmed", "workers_plan_unverified"],
+      "specialization": "Edge deployment, networking, failure handling and resource-efficient designs.",
+      "sources": ["https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/", "https://developers.cloudflare.com/api/ai/models/methods/list/", "https://developers.cloudflare.com/workers-ai/platform/pricing/"]
+    },
+    {
+      "slug": "nvidia",
+      "display_name": "NVIDIA",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://integrate.api.nvidia.com/v1",
+      "catalog_url": null,
+      "catalog_public": false,
+      "catalog_status": "use_official_web_catalog_api_catalog_not_confirmed",
+      "catalog_page_url": "https://build.nvidia.com",
+      "credential_env": "NVIDIA_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["developer_program_membership", "hosted_endpoint_entitlement", "trial_or_free_endpoint_status", "account_rate_limits"],
+      "enabled": false,
+      "free_policy": {
+        "mode": "free_research_endpoint",
+        "verified": false,
+        "required_evidence": ["Key grants access to the intended NVIDIA-hosted preview endpoint.", "The chosen endpoint is free for this Developer Program account and prototyping use.", "Trial allowance and current limits permit the request."],
+        "conditions": ["Do not substitute a paid AI Enterprise deployment or another billed cloud service.", "A successful model-list response does not prove inference entitlement.", "Do not assume a universal numeric rate limit or renew trial credits automatically."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "hosted_free_endpoint_entitlement_unverified"],
+      "specialization": "Inference performance, GPU workload analysis and optimization review.",
+      "sources": ["https://docs.api.nvidia.com/nim/reference/llm-apis", "https://docs.api.nvidia.com/nim/docs/api-quickstart", "https://docs.api.nvidia.com/nim/docs/run-anywhere", "https://docs.api.nvidia.com/nim/docs/faq"]
+    },
+    {
+      "slug": "kilo",
+      "display_name": "Kilo",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://ai-gateway.kilo.ai/api/v1",
+      "catalog_url": "https://ai-gateway.kilo.ai/api/v1/models",
+      "catalog_public": true,
+      "catalog_status": "documented_public_not_tested",
+      "credential_env": "KILO_API_KEY",
+      "credential_required": false,
+      "auth_scheme": "bearer_or_documented_anonymous_free_access",
+      "required_metadata": ["access_mode", "model_allowlist", "organization_policies_if_applicable"],
+      "enabled": false,
+      "free_policy": {
+        "mode": "zero_price_variant",
+        "verified": false,
+        "required_evidence": ["Selected exact :free model is present in the current catalogue with zero applicable prices.", "Access uses either documented anonymous free access or a verified key with free-only model selection.", "BYOK, paid automatic routing and paid fallback cannot be selected."],
+        "conditions": ["Use the API documentation base URL, not a stale marketing-page gateway path.", "Anonymous access is officially supported only for free models; respect its current per-IP limit.", "NVIDIA-backed trial endpoints must receive only non-confidential synthetic input in this lab."]
+      },
+      "blocked_reasons": ["access_mode_not_selected", "free_variant_not_verified"],
+      "specialization": "Code review, build workflow suggestions and implementation alternatives.",
+      "sources": ["https://kilo.ai/docs/gateway", "https://kilo.ai/docs/gateway/models-and-providers", "https://kilo.ai/docs/gateway/authentication", "https://kilo.ai/docs/gateway/usage-and-billing"]
+    },
+    {
+      "slug": "opentyphoon",
+      "display_name": "OpenTyphoon",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://api.opentyphoon.ai/v1",
+      "catalog_url": null,
+      "catalog_public": false,
+      "catalog_status": "api_model_listing_not_documented",
+      "catalog_page_url": "https://docs.opentyphoon.ai/en/models/",
+      "credential_env": "OPENTYPHOON_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["model_allowlist", "model_rate_limits"],
+      "enabled": false,
+      "free_policy": {
+        "mode": "free_research_endpoint",
+        "verified": false,
+        "required_evidence": ["Key authorizes the official free research-showcase API.", "The selected text model is listed in current official documentation.", "The model's current request limits permit the request."],
+        "conditions": ["Do not infer GET /models support merely from Chat Completions compatibility.", "Keep research-showcase input synthetic; usage may be collected for model improvement."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "current_model_and_limits_not_verified"],
+      "specialization": "Thai and English documentation review and multilingual usability analysis.",
+      "sources": ["https://docs.opentyphoon.ai/en/api-reference/", "https://docs.opentyphoon.ai/en/models/", "https://docs.opentyphoon.ai/en/rate-limits/", "https://docs.opentyphoon.ai/en/faq/"]
+    },
+    {
+      "slug": "requesty",
+      "display_name": "Requesty",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://router.requesty.ai/v1",
+      "catalog_url": "https://router.requesty.ai/v1/models",
+      "catalog_public": true,
+      "catalog_status": "documented_public_not_tested",
+      "credential_env": "REQUESTY_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["account_balance", "payment_and_auto_top_up_state", "model_allowlist", "routing_policy", "organization_free_quota"],
+      "alternative_endpoints": [
+        {"protocol": "openai_compatible", "base_url": "https://router.eu.requesty.ai/v1", "auth_scheme": "bearer"},
+        {"protocol": "anthropic_messages", "base_url": "https://router.requesty.ai", "completion_path_template": "/v1/messages", "auth_scheme": "bearer"}
+      ],
+      "enabled": false,
+      "free_policy": {
+        "mode": "zero_balance_and_zero_price_pinned_model",
+        "verified": false,
+        "required_evidence": ["Selected full provider/model ID currently has input_price and output_price equal to zero.", "No funded balance, automatic top-up or another billable funding path can cover a paid request.", "No automatic route, paid fallback, or BYOK is enabled.", "The organization's shared free quota has remaining capacity."],
+        "conditions": ["Requesty has no :free suffix or per-request free-only option.", "Budget amount 0 means no spending limit, not a zero-dollar cap.", "A pricing snapshot or model allowlist alone is not a hard no-spend guarantee on a funded account."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "hard_no_spend_condition_unverified", "free_model_and_routing_unverified"],
+      "specialization": "Routing reliability, failure analysis and comparison of model responses.",
+      "sources": ["https://docs.requesty.ai/quickstart", "https://docs.requesty.ai/features/free-models", "https://docs.requesty.ai/features/supported-models", "https://docs.requesty.ai/features/budgets"]
+    },
+    {
+      "slug": "sea_lion",
+      "display_name": "SEA-LION",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://api.sea-lion.ai/v1",
+      "catalog_url": "https://api.sea-lion.ai/v1/models",
+      "catalog_public": false,
+      "catalog_status": "documented_authenticated_not_tested",
+      "credential_env": "SEA_LION_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["trial_key_status", "model_allowlist", "per_user_rate_limit"],
+      "enabled": false,
+      "free_policy": {
+        "mode": "free_research_endpoint",
+        "verified": false,
+        "required_evidence": ["The supplied key is valid for AI Singapore's free POC API.", "The selected model appears in the authenticated current model list.", "The user's shared request quota permits the request."],
+        "conditions": ["Do not create extra keys or accounts to work around the per-user quota.", "The catalogue is authoritative for key access but generation must be tested separately."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "trial_key_and_model_access_not_verified"],
+      "specialization": "Southeast Asian multilingual requirements, translation review and regional usability.",
+      "sources": ["https://docs.sea-lion.ai/guides/inferencing/api", "https://sea-lion.ai/try-sea-lion/"]
+    },
+    {
+      "slug": "aihubmix",
+      "display_name": "AIHubMix",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://aihubmix.com/v1",
+      "catalog_url": "https://aihubmix.com/api/v1/models?type=llm&sort_by=order",
+      "catalog_public": true,
+      "catalog_status": "documented_public_not_tested",
+      "credential_env": "AIHUBMIX_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["key_model_restrictions", "free_trial_or_daily_allowance", "free_model_request_weights"],
+      "alternative_endpoints": [
+        {"protocol": "anthropic_messages", "base_url": "https://aihubmix.com", "completion_path_template": "/v1/messages", "auth_scheme": "x-api-key"},
+        {"protocol": "gemini_native", "base_url": "https://aihubmix.com/gemini/v1beta", "auth_scheme": "x-goog-api-key"}
+      ],
+      "enabled": false,
+      "free_policy": {
+        "mode": "zero_price_variant",
+        "verified": false,
+        "required_evidence": ["Exact current -free model ID is active and has zero applicable prices.", "The key is restricted to the approved free model list.", "Remaining trial or daily quota and the selected model's request weight permit the request."],
+        "conditions": ["Never remove the -free suffix or fall back to a paid model.", "Do not top up to unlock daily quotas; use only the allowance already available.", "HTTP 200 can contain a trial-exhausted notice; validate the synthetic response body and usage.", "Read current limits from the provider's free quota configuration instead of assuming historical figures."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "free_variant_and_remaining_allowance_not_verified"],
+      "specialization": "API interoperability, protocol differences and regression-test proposals.",
+      "sources": ["https://aihubmix.com/developers", "https://aihubmix.com/openapi.json", "https://aihubmix.com/models/free", "https://aihubmix.com/call/free_quota_config", "https://api.aihubmix.com/blog/tell-your-agent-one-sentence-get-500-models"]
+    },
+    {
+      "slug": "ollama",
+      "display_name": "Ollama",
+      "identity_confirmed": true,
+      "protocol": "ollama_native",
+      "base_url": "http://localhost:11434/api",
+      "catalog_url": "http://localhost:11434/api/tags",
+      "catalog_public": false,
+      "catalog_status": "documented_owner_local_endpoint_not_tested",
+      "catalog_scope": "owner_local_server",
+      "credential_env": "OLLAMA_API_KEY",
+      "credential_required": false,
+      "auth_scheme": "none_for_local_server",
+      "required_metadata": ["owner_approved_local_endpoint", "installed_local_models", "cloud_routing_disabled", "server_resource_budget"],
+      "alternative_endpoints": [
+        {"protocol": "openai_compatible", "base_url": "http://localhost:11434/v1", "auth_scheme": "none_for_local_server"}
+      ],
+      "enabled": false,
+      "free_policy": {
+        "mode": "owner_local_inference_only",
+        "verified": false,
+        "required_evidence": ["The actual endpoint belongs to the owner's approved local Ollama server.", "The selected model is already installed locally.", "Cloud models, remote routes and billable cloud execution are disabled.", "The owner's server resource budget permits execution."],
+        "conditions": ["The localhost URL is a documented default, not discovery of the owner's running server.", "No API charge for local execution does not imply zero hardware or electricity cost.", "Ollama Cloud is not authorized by the local free-only profile."]
+      },
+      "blocked_reasons": ["owner_local_endpoint_unconfirmed", "cloud_routing_disabled_unverified", "installed_local_model_unverified"],
+      "specialization": "Private local analysis, reproducible offline checks and resource-constrained designs.",
+      "sources": ["https://github.com/ollama/ollama/blob/main/docs/api/introduction.mdx", "https://ollama.com/pricing"]
+    },
+    {
+      "slug": "pollinations",
+      "display_name": "Pollinations",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://gen.pollinations.ai/v1",
+      "catalog_url": "https://gen.pollinations.ai/v1/models?free=true&category=text&agent=false&source=official",
+      "catalog_public": true,
+      "catalog_status": "documented_public_not_tested",
+      "credential_env": "POLLINATIONS_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["eligible_quest_balance", "key_funding_restrictions", "key_model_allowlist", "remaining_free_request_quota"],
+      "enabled": false,
+      "free_policy": {
+        "mode": "quest_only_free_model",
+        "verified": false,
+        "required_evidence": ["A positive eligible Quest balance and current free access allowance are verified.", "Key restrictions prevent consuming paid or otherwise unauthorized funding.", "An approved official text model is currently listed as free.", "Agent mode, tools and paid fallback are disabled."],
+        "conditions": ["A catalogue free flag alone is insufficient to prove that this key cannot spend money.", "Pricing and free-model availability can change; require current evidence.", "Do not obtain paid Pollen, add billing or broaden key permissions during setup."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "quest_eligibility_and_no_spend_key_restrictions_unverified"],
+      "specialization": "Creative interface ideas, explanatory examples and alternative task formulations.",
+      "sources": ["https://gen.pollinations.ai/docs/tag/models", "https://gen.pollinations.ai/docs/tag/account", "https://gen.pollinations.ai/docs/tag/text"]
+    },
+    {
+      "slug": "routeway",
+      "display_name": "Routeway",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://api.routeway.ai/v1",
+      "catalog_url": "https://api.routeway.ai/v1/models",
+      "catalog_public": true,
+      "catalog_status": "documented_public_not_tested",
+      "credential_env": "ROUTEWAY_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["model_allowlist", "account_free_quota"],
+      "enabled": false,
+      "free_policy": {
+        "mode": "zero_price_variant",
+        "verified": false,
+        "required_evidence": ["Exact :free variant is currently listed and all applicable prices are zero.", "Key and routing are restricted to approved free variants with no paid fallback.", "The account's current free quota has remaining capacity."],
+        "conditions": ["Do not strip :free or replace a missing variant with a paid model.", "Official model and rate-limit pages have differing RPM figures; use the lower applicable documented limit until verified."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "free_variant_and_account_quota_not_verified"],
+      "specialization": "Independent review of engineering proposals and counterexample discovery.",
+      "sources": ["https://docs.routeway.ai/getting-started/rate-limits.md", "https://docs.routeway.ai/getting-started/models.md"]
+    },
+    {
+      "slug": "kiwi",
+      "display_name": "Kiwi",
+      "identity_confirmed": false,
+      "protocol": "unconfirmed",
+      "base_url": null,
+      "catalog_url": null,
+      "catalog_public": false,
+      "catalog_status": "provider_identity_unconfirmed_do_not_fetch_candidate",
+      "credential_env": "KIWI_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "unconfirmed",
+      "required_metadata": ["provider_legal_or_service_identity", "source_table_provider_domain", "billing_and_quota_terms"],
+      "candidate_identity": {
+        "name": "llm.kiwi",
+        "identity_confirmed": false,
+        "protocol": "openai_compatible",
+        "base_url": "https://api.llm.kiwi/v1",
+        "catalog_url": "https://api.llm.kiwi/v1/models",
+        "auth_scheme": "bearer"
+      },
+      "enabled": false,
+      "free_policy": {
+        "mode": "identity_and_free_terms_unverified",
+        "verified": false,
+        "required_evidence": ["The spreadsheet provider is confirmed to be the candidate service before any key is sent.", "Current endpoint, no-charge terms and key-specific quota are verified.", "Automatic model routing cannot use a billable funding path."],
+        "conditions": ["A matching short name is not sufficient to choose a credential destination.", "Candidate documentation describes free access but does not confirm the user's provider identity or account."]
+      },
+      "blocked_reasons": ["provider_identity_unconfirmed", "credentials_not_imported", "free_terms_unverified"],
+      "specialization": "Exploratory reasoning and second opinions after provider identity is confirmed.",
+      "sources": ["https://docs.llm.kiwi/", "https://docs.llm.kiwi/limits"]
+    },
+    {
+      "slug": "agnes",
+      "display_name": "Agnes",
+      "identity_confirmed": false,
+      "protocol": "unconfirmed",
+      "base_url": null,
+      "catalog_url": null,
+      "catalog_public": false,
+      "catalog_status": "provider_identity_and_api_model_listing_unconfirmed",
+      "credential_env": "AGNES_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "unconfirmed",
+      "required_metadata": ["provider_legal_or_service_identity", "source_table_provider_domain", "key_plan_type", "trial_allowance"],
+      "candidate_identity": {
+        "name": "Agnes AI API Hub",
+        "identity_confirmed": false,
+        "protocol": "openai_compatible",
+        "base_url": "https://apihub.agnes-ai.com/v1",
+        "catalog_url": null,
+        "auth_scheme": "bearer"
+      },
+      "enabled": false,
+      "free_policy": {
+        "mode": "identity_and_default_trial_unverified",
+        "verified": false,
+        "required_evidence": ["The spreadsheet provider is confirmed to be Agnes AI API Hub before sending its key.", "Key type is the default trial, not an Agent Plan with list-price charging.", "Selected model has zero input, output and cache prices under the actual key plan.", "Trial allowance has remaining capacity."],
+        "conditions": ["Promotional free model pricing must not be applied to an Agent Plan key by assumption.", "GET /models is unconfirmed; do not manufacture a catalogue endpoint from compatibility."]
+      },
+      "blocked_reasons": ["provider_identity_unconfirmed", "credentials_not_imported", "key_plan_and_trial_allowance_unverified"],
+      "specialization": "Planning and design critique after identity and trial restrictions are confirmed.",
+      "sources": ["https://agnes-ai.com/en/docs/pricing", "https://agnes-ai.com/en/docs/quickstart"]
+    },
+    {
+      "slug": "cohere",
+      "display_name": "Cohere",
+      "identity_confirmed": true,
+      "protocol": "cohere_native",
+      "base_url": "https://api.cohere.com/v2",
+      "catalog_url": "https://api.cohere.com/v1/models",
+      "catalog_public": false,
+      "catalog_status": "documented_authenticated_not_tested",
+      "credential_env": "COHERE_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["key_type", "monthly_trial_usage", "model_allowlist"],
+      "alternative_endpoints": [
+        {"protocol": "openai_compatible", "base_url": "https://api.cohere.ai/compatibility/v1", "auth_scheme": "bearer"}
+      ],
+      "enabled": false,
+      "free_policy": {
+        "mode": "evaluation_key_only",
+        "verified": false,
+        "required_evidence": ["The credential is an evaluation/trial key rather than a production key.", "The requested model and lab use are permitted under the trial.", "Monthly and per-minute evaluation quotas permit the request."],
+        "conditions": ["Production API usage is billed; a production key is not a free replacement.", "Do not upgrade the key or account to resolve a trial quota error."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "evaluation_key_type_unverified", "remaining_trial_quota_unverified"],
+      "specialization": "Retrieval, RAG design, document grounding and search quality review.",
+      "sources": ["https://docs.cohere.com/v2/docs/rate-limits", "https://docs.cohere.com/docs/compatibility-api", "https://docs.cohere.com/v2/reference/list-models"]
+    },
+    {
+      "slug": "mistral",
+      "display_name": "Mistral",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://api.mistral.ai/v1",
+      "catalog_url": "https://api.mistral.ai/v1/models",
+      "catalog_public": false,
+      "catalog_status": "documented_authenticated_not_tested",
+      "credential_env": "MISTRAL_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["account_mode", "explicit_no_charge_api_entitlement_if_any"],
+      "enabled": false,
+      "free_policy": {
+        "mode": "free_mode_api_unavailable",
+        "verified": false,
+        "required_evidence": ["A current, explicit no-charge API entitlement exists for this account despite ordinary Free mode lacking API access.", "The selected model and request cannot use paid Scale billing."],
+        "conditions": ["Current Free mode documentation does not grant API access.", "Do not enable Scale billing, add payment or use a paid request to test availability.", "An authentication or model-catalogue success does not establish a free inference entitlement."]
+      },
+      "blocked_reasons": ["free_mode_has_no_api_access", "paid_scale_requests_not_authorized", "credentials_not_imported"],
+      "specialization": "Software engineering, multilingual analysis and implementation review when no-charge access is established.",
+      "sources": ["https://docs.mistral.ai/admin/billing-usage/usage-limits", "https://docs.mistral.ai/api/endpoint/models"]
+    },
+    {
+      "slug": "aionlabs",
+      "display_name": "AionLabs",
+      "identity_confirmed": true,
+      "protocol": "openai_compatible",
+      "base_url": "https://api.aionlabs.ai/v1",
+      "catalog_url": "https://api.aionlabs.ai/v1/models",
+      "catalog_public": true,
+      "catalog_status": "documented_public_not_tested",
+      "credential_env": "AIONLABS_API_KEY",
+      "credential_required": true,
+      "auth_scheme": "bearer",
+      "required_metadata": ["account_tier", "account_verification_state", "daily_token_usage", "model_allowlist"],
+      "enabled": false,
+      "free_policy": {
+        "mode": "verified_free_account_tier",
+        "verified": false,
+        "required_evidence": ["The key belongs to a verified Free-tier account with no paid overage path.", "Selected model and remaining request/token allowance are eligible for free use.", "Existing account verification is sufficient without adding payment information."],
+        "conditions": ["New-account card verification can require owner action; do not add a card or enable paid service.", "Unknown account tier blocks inference even when the public catalogue works."]
+      },
+      "blocked_reasons": ["credentials_not_imported", "free_account_tier_unverified", "verification_and_quota_unverified"],
+      "specialization": "Independent architectural reasoning, assumptions review and design criticism.",
+      "sources": ["https://api.aionlabs.ai/docs/rate-limits/", "https://api.aionlabs.ai/docs/api-reference/", "https://api.aionlabs.ai/docs/models/"]
+    }
+  ]
+}
