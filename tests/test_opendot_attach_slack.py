@@ -9,16 +9,15 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from cryptography.fernet import Fernet
-
 
 SCRIPT = Path(os.environ.get("OPENDOT_ATTACH_SCRIPT", str(
     Path(__file__).resolve().parents[1] / "integrations/opendot/attach_slack.py")))
@@ -67,6 +66,15 @@ class BoundaryTests(unittest.TestCase):
             client.auth_test.return_value = identity_response("TWRONGTEAM")
             with self.assertRaisesRegex(attach.AttachFailure, "slack_workspace_mismatch"):
                 attach.verify_bot_identity(TOKENS["bot_token"], expected)
+
+    def test_explicit_app_identity_is_stored_but_peer_mode_stays_off(self):
+        expected = attach.identifiers(TEAM, CHANNEL, OWNER, "ALABAPP")
+        policy = attach.slack_policy(expected, BOT, BOT_USER)
+        self.assertEqual(policy["self_app_id"], "ALABAPP")
+        self.assertFalse(policy["allow_peer_messages"])
+        self.assertEqual(policy["trusted_peers"], [])
+        with self.assertRaises(attach.AttachFailure):
+            attach.identifiers(TEAM, CHANNEL, OWNER, "BWRONGTYPE")
 
     def test_stopped_check_fails_closed_for_live_unit_or_unknown_systemd_state(self):
         for result in (subprocess.CompletedProcess([], 0, "noosphere-opendot-lab-r01.service active", ""),
@@ -214,6 +222,18 @@ with mock.patch('slack_sdk.WebClient.auth_test', return_value=json.loads(respons
         self.assertEqual(self.snapshot(), before)
         self.assertTrue(self.input.exists())
         self.assertFalse(list(self.instances.glob(".slack-attach-*")))
+
+    def test_other_provider_uses_only_its_own_native_credential(self):
+        with sqlite3.connect(self.data / "dot.db") as db:
+            db.execute("UPDATE kv SET v=? WHERE k='noosphere_lab'", (json.dumps(
+                {"version": 1, "provider": "sea_lion", "slack_ready": False}),))
+        write_json(self.instance / "receipt.json", {"agents": 1, "provider": "sea_lion"})
+        cipher = Fernet((self.data / "vault.key").read_bytes())
+        (self.data / "vault.enc").write_bytes(cipher.encrypt(json.dumps(
+            {"LLM_SEA_LION": "SYNTHETIC_OWN_PROVIDER_SECRET"}).encode()))
+        result = self.run_attach()
+        self.assertTrue(result["llm_preserved"])
+        self.assertEqual(set(self.vault()), {"LLM_SEA_LION", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"})
 
     def test_failure_after_native_vault_write_keeps_entire_original_instance(self):
         before = self.snapshot()

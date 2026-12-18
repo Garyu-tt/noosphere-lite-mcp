@@ -26,14 +26,13 @@ import importlib.util
 import json
 import logging
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
-
+from pathlib import Path
 
 _SPEC = importlib.util.spec_from_file_location(
     "opendot_private_import_helpers", Path(__file__).with_name("import_vault.py"))
@@ -74,12 +73,15 @@ def _identity(value, prefix, code):
     return value
 
 
-def identifiers(team_id, channel_id, owner_user_id):
-    return {
+def identifiers(team_id, channel_id, owner_user_id, app_id=None):
+    result = {
         "team_id": _identity(team_id, "T", "invalid_team_id"),
         "channel_id": _identity(channel_id, "[CG]", "invalid_channel_id"),
         "owner_user_id": _identity(owner_user_id, "[UW]", "invalid_owner_user_id"),
     }
+    if app_id:
+        result["app_id"] = _identity(app_id, "A", "invalid_app_id")
+    return result
 
 
 def parse_input(raw: bytes):
@@ -120,12 +122,16 @@ def verify_bot_identity(bot_token, expected):
 
 
 def slack_policy(expected, bot_id, user_id):
-    return {"version": 1, "team_id": expected["team_id"],
+    result = {"version": 1, "team_id": expected["team_id"],
             "channel_ids": [expected["channel_id"]],
             "human_user_ids": [expected["owner_user_id"]],
             "self_bot_id": bot_id, "self_user_id": user_id,
             "peer_bot_ids": [], "peer_user_ids": [],
             "max_hops": 3, "max_turns_per_thread": 4, "max_text_chars": 4000}
+    if "app_id" in expected:
+        result.update(self_app_id=expected["app_id"], allow_peer_messages=False,
+                      trusted_peers=[], max_dialog_seconds=900)
+    return result
 
 
 def _assert_stopped():
@@ -154,7 +160,7 @@ def _inspect_instance(instance: Path):
             descriptors.append(fd)
             _IO._private_directory(fd)
         receipt = json.loads((instance / "receipt.json").read_text())
-        if receipt.get("agents") != 1 or receipt.get("provider") != "openrouter":
+        if receipt.get("agents") != 1 or receipt.get("provider") not in _IO.PROVIDERS:
             fail("prepared_single_instance_required")
         for path in [instance, *instance.rglob("*")]:
             info = path.lstat()
@@ -237,6 +243,11 @@ def _write_private_json(path, value, mode=0o600, gid=0):
 def configure_native(source, stage, credentials, expected, verified_identity):
     """Only called in the clean isolated worker, against a disposable copy."""
     data, config = stage / "data", stage / "config"
+    receipt = json.loads((stage / "receipt.json").read_text())
+    provider = receipt.get("provider")
+    if provider not in _IO.PROVIDERS:
+        fail("prepared_native_instance_required")
+    label = "LLM_" + provider.upper()
     data_info, config_info = data.stat(), config.stat()
     llm_policy = json.loads((config / "llm-policy.json").read_text())
     if llm_policy.get("slack_team_id") != expected["team_id"]:
@@ -252,16 +263,16 @@ def configure_native(source, stage, credentials, expected, verified_identity):
     try:
         agents = db.q("SELECT id FROM agents")
         marker = db.kv_get("noosphere_lab", {})
-        if len(agents) != 1 or marker.get("version") != 1 or marker.get("provider") != "openrouter":
+        if len(agents) != 1 or marker.get("version") != 1 or marker.get("provider") != provider:
             fail("prepared_native_instance_required")
         original = gatekeeper.vault_all()
-        if set(original) != {"LLM_OPENROUTER"} or not original["LLM_OPENROUTER"]:
+        if set(original) != {label} or not original[label]:
             fail("unexpected_instance_credentials")
         if db.kv_get("channel_config:slack", {}):
             fail("slack_already_attached")
         _IO._commit_with_gatekeeper(gatekeeper, {
             "SLACK_BOT_TOKEN": credentials["bot_token"], "SLACK_APP_TOKEN": credentials["app_token"]})
-        if gatekeeper.vault_all().get("LLM_OPENROUTER") != original["LLM_OPENROUTER"]:
+        if gatekeeper.vault_all().get(label) != original[label]:
             fail("provider_credential_changed")
         db.kv_set("channel_config:slack", dict(NATIVE_REFS))
         db.kv_set("noosphere_lab", {**marker, "slack_credentials_verified": True,
@@ -291,8 +302,9 @@ def _worker(source_arg, stage_arg, expected):
         return configure_native(source, stage, credentials, expected, identity)
 
 
-def attach_file(*, opendot_source, instance_dir, input_path, team_id, channel_id, owner_user_id):
-    expected = identifiers(team_id, channel_id, owner_user_id)
+def attach_file(*, opendot_source, instance_dir, input_path, team_id, channel_id, owner_user_id,
+                app_id=None):
+    expected = identifiers(team_id, channel_id, owner_user_id, app_id)
     source = _IO._source(opendot_source)
     instance, incoming = _IO._absolute(instance_dir), _IO._absolute(input_path)
     _inspect_instance(instance)
@@ -329,7 +341,8 @@ def attach_file(*, opendot_source, instance_dir, input_path, team_id, channel_id
                        "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring"}
         completed = subprocess.run(
             [sys.executable, "-I", str(Path(__file__).absolute()), "--_worker", str(source), str(stage),
-             expected["team_id"], expected["channel_id"], expected["owner_user_id"]],
+             expected["team_id"], expected["channel_id"], expected["owner_user_id"],
+             *([expected["app_id"]] if "app_id" in expected else [])],
             input=bytes(raw), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             cwd=stage, env=environment, timeout=60, check=False)
         if completed.returncode != 0:
@@ -401,7 +414,7 @@ def main(argv=None):
     try:
         if os.geteuid() != 0:
             fail("operator_root_required")
-        if len(argv) == 6 and argv[0] == "--_worker":
+        if len(argv) in {6, 7} and argv[0] == "--_worker":
             report = _worker(argv[1], argv[2], identifiers(*argv[3:]))
         else:
             parser = SafeParser(description=__doc__)
@@ -411,10 +424,11 @@ def main(argv=None):
             parser.add_argument("--team-id", required=True)
             parser.add_argument("--channel-id", required=True)
             parser.add_argument("--owner-user-id", required=True)
+            parser.add_argument("--app-id")
             args = parser.parse_args(argv)
             report = attach_file(opendot_source=args.opendot_source, instance_dir=args.instance_dir,
                                  input_path=args.input, team_id=args.team_id, channel_id=args.channel_id,
-                                 owner_user_id=args.owner_user_id)
+                                 owner_user_id=args.owner_user_id, app_id=args.app_id)
         print(json.dumps(report, sort_keys=True))
         return 0
     except AttachFailure as error:

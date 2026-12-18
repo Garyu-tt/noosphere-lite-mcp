@@ -12,7 +12,6 @@ import unittest
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-
 CATALOG = Path(__file__).resolve().parents[1] / "integrations" / "opendot" / "provider_catalog.json"
 EXPECTED_PROVIDERS = {
     "gemini", "openrouter", "cloudflare", "nvidia", "kilo", "opentyphoon",
@@ -130,16 +129,39 @@ class OpenDotProviderCatalogTests(unittest.TestCase):
                 else:
                     self.assertTrue(address.is_global)
 
-    def test_ambiguous_names_have_no_active_credential_destination(self):
+    def test_owner_confirmed_identities_do_not_enable_inference_or_free_claims(self):
+        endpoints = {"kiwi": "https://api.llm.kiwi/v1", "agnes": "https://apihub.agnes-ai.com/v1"}
+        for slug, base_url in endpoints.items():
+            provider = self.by_slug[slug]
+            with self.subTest(provider=slug):
+                self.assertIs(provider["identity_confirmed"], True)
+                self.assertEqual(provider["base_url"], base_url)
+                self.assertEqual(provider["protocol"], "openai_compatible")
+                self.assertEqual(provider["auth_scheme"], "bearer")
+                self.assertIs(provider["catalog_public"], False)
+                self.assertIs(provider["enabled"], False)
+                self.assertIs(provider["inference_allowed"], False)
+                self.assertIs(provider["free_policy"]["verified"], False)
+                self.assertNotIn("provider_identity_unconfirmed", provider["blocked_reasons"])
+                self.assertNotIn("candidate_identity", provider)
+                self.assertIn("free_only_guard_not_implemented", provider["blocked_reasons"])
+        self.assertEqual(self.by_slug["kiwi"]["catalog_url"], "https://api.llm.kiwi/v1/models")
+        self.assertEqual(self.by_slug["kiwi"]["catalog_status"], "documented_authenticated_not_tested")
+        self.assertIsNone(self.by_slug["agnes"]["catalog_url"])
+        self.assertEqual(self.by_slug["agnes"]["catalog_status"], "api_model_listing_unconfirmed")
+
+    def test_kiwi_and_agnes_require_account_specific_free_evidence(self):
         for slug in ("kiwi", "agnes"):
             provider = self.by_slug[slug]
             with self.subTest(provider=slug):
-                self.assertIs(provider["identity_confirmed"], False)
-                self.assertIsNone(provider["base_url"])
-                self.assertIsNone(provider["catalog_url"])
-                self.assertIs(provider["catalog_public"], False)
-                self.assertIn("provider_identity_unconfirmed", provider["blocked_reasons"])
-                self.assertIs(provider["candidate_identity"]["identity_confirmed"], False)
+                evidence = " ".join(provider["free_policy"]["required_evidence"])
+                conditions = " ".join(provider["free_policy"]["conditions"])
+                self.assertIn("paid", evidence)
+                self.assertIn("limits", evidence)
+                self.assertIn(":free suffix", conditions)
+                self.assertIn("REST endpoint", conditions)
+        self.assertIn("optional", " ".join(self.by_slug["kiwi"]["free_policy"]["conditions"]))
+        self.assertIn("Agent Plan", " ".join(self.by_slug["agnes"]["free_policy"]["conditions"]))
 
     def test_no_guessed_catalogue_or_local_server_success(self):
         for slug in ("opentyphoon", "nvidia", "agnes"):

@@ -10,18 +10,21 @@ import argparse
 import asyncio
 import json
 import os
-from pathlib import Path
 import sys
 import uuid
 
 
-def prepared():
+def prepared(provider: str = "openrouter"):
     if os.geteuid() == 0:
         raise RuntimeError("unprivileged_execution_required")
-    from opendot.db import db
+    # PrivatePIDs is available in systemd >=257. Some kernels may ignore it;
+    # abort before opening the native vault unless the namespace is real.
+    if os.getpid() != 1:
+        raise RuntimeError("private_pid_namespace_required")
     from opendot import gatekeeper
+    from opendot.db import db
     from opendot.ext.profiles import get_profile
-    from opendot.llm_policy import load_policy
+    from opendot.llm_policy import CREDENTIAL_ENVS, load_policy
     from opendot.scheduler import heartbeat_enabled
     policy = load_policy()
     if policy is None or len(policy.routes) != 1:
@@ -34,12 +37,16 @@ def prepared():
     agent = agents[0]
     profile = get_profile(db.kv_get(f"profile:{agent['id']}"))
     route = policy.routes[0]
+    if provider not in CREDENTIAL_ENVS or route.provider != provider:
+        raise RuntimeError("provider_policy_mismatch")
     if not profile or (profile.get("base_url"), profile.get("model")) != (route.base_url, route.model):
         raise RuntimeError("profile_policy_mismatch")
-    if profile.get("api_key") != "{{vault:LLM_OPENROUTER}}":
+    credential = "LLM_" + provider.upper()
+    if profile.get("api_key") != "{{vault:" + credential + "}}":
         raise RuntimeError("native_vault_reference_required")
-    allowed_secrets = {"LLM_OPENROUTER", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"}
-    if not set(gatekeeper.vault_all()) <= allowed_secrets:
+    secrets = gatekeeper.vault_all()
+    allowed_secrets = {credential, "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"}
+    if not secrets.get(credential) or not set(secrets) <= allowed_secrets:
         raise RuntimeError("foreign_credentials_in_instance")
     decisions = gatekeeper.policy_for(agent["id"])
     if any(v != "deny" for v in decisions.values()):
@@ -47,7 +54,7 @@ def prepared():
     return agent, profile, route
 
 
-async def smoke(case: str, agent: dict, profile: dict):
+async def smoke(case: str, agent: dict, profile: dict, output_tokens: int = 256):
     from opendot import gatekeeper, usage
     from opendot.config import settings
     from opendot.ext.profiles import llm_for
@@ -83,13 +90,14 @@ async def smoke(case: str, agent: dict, profile: dict):
         with usage.tagged(kind="test", agent_id=agent["id"],
                           thread_id="pilot-smoke-" + uuid.uuid4().hex):
             result = await llm_for(profile["name"]).chat(
-                [{"role": "user", "content": prompt}], max_tokens=256)
+                [{"role": "user", "content": prompt}], max_tokens=output_tokens)
         reply = gatekeeper.redact(result.content or "")
         receipt.update(status="completed", reply=reply[:3000],
                        usage={k: v for k, v in (result.usage or {}).items()
                               if k in {"prompt_tokens", "completion_tokens", "total_tokens"}
                               and type(v) in (int, float)},
-                       ok=reply.strip() == "NOOSPHERE_OK" if case == "transport" else bool(reply.strip()))
+                       ok=reply.strip() == "NOOSPHERE_OK" if case == "transport" else
+                       bool(reply.strip()) and not reply.lstrip().startswith("[OpenDot]"))
     except Exception as error:
         receipt.update(status="blocked_or_failed_no_automatic_retry")
         from opendot.llm_policy import PolicyBlocked
@@ -104,21 +112,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["inspect", "smoke", "serve"])
     parser.add_argument("--case", choices=["transport", "architecture", "review"], default="transport")
+    parser.add_argument("--provider", default="openrouter")
+    parser.add_argument("--port", type=int, default=7891)
     args = parser.parse_args()
     try:
-        agent, profile, route = prepared()
+        agent, profile, route = prepared(args.provider)
         if args.mode == "inspect":
             print(json.dumps({"ok": True, "uid": os.geteuid(), "agents": 1,
-                              "model": route.model, "guard_enabled": True,
+                              "provider": route.provider, "model": route.model, "guard_enabled": True,
                               "heartbeat": False, "tools_enabled": False}))
         elif args.mode == "smoke":
-            raise SystemExit(asyncio.run(smoke(args.case, agent, profile)))
+            raise SystemExit(asyncio.run(smoke(args.case, agent, profile, route.limits.max_output_tokens)))
         else:
             from opendot.channels.slack import slack as channel
             if channel._test_policy() is None or not channel.configured():
                 raise RuntimeError("slack_installation_required")
             from opendot.__main__ import main as opendot_main
-            sys.argv = ["opendot", "serve", "--host", "127.0.0.1", "--port", "7891"]
+            if not 7891 <= args.port <= 7907:
+                raise RuntimeError("lab_port_required")
+            sys.argv = ["opendot", "serve", "--host", "127.0.0.1", "--port", str(args.port)]
             opendot_main()
     except Exception:
         print(json.dumps({"ok": False, "status": "pilot_entry_preflight_failed"}))

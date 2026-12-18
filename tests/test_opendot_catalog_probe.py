@@ -2,10 +2,10 @@
 import importlib.util
 import io
 import json
-from pathlib import Path
 import unittest
-from unittest.mock import patch
 import urllib.error
+from pathlib import Path
+from unittest.mock import patch
 
 PATH = Path(__file__).resolve().parents[1] / "integrations/opendot/probe_catalogs.py"
 SPEC = importlib.util.spec_from_file_location("opendot_catalog_probe", PATH)
@@ -90,6 +90,17 @@ class ReadOnlyProbeTests(unittest.TestCase):
         self.assertIs(metadata["valid"], True)
         self.assertNotIn("SENSITIVE_SENTINEL", json.dumps(result))
         self.assertNotIn("PRIVATE_ACCOUNT", json.dumps(result))
+
+    def test_routeway_balance_proves_only_auth_and_excludes_other_fields(self):
+        with patch.object(probe, "get_json", side_effect=[
+                ({"http_status": 200}, []),
+                ({"http_status": 200}, {"balance": 0, "api_key": "SENSITIVE_SENTINEL"})]):
+            result = probe.probe("routeway", "SENSITIVE_SENTINEL")
+        self.assertTrue(result["checks"][1]["auth_proven"])
+        self.assertEqual(result["checks"][1]["account_policy_metadata"], {"balance_usd": 0})
+        self.assertFalse(result["inference_tested"])
+        self.assertFalse(result["inference_enabled"])
+        self.assertNotIn("SENSITIVE_SENTINEL", json.dumps(result))
 
 
 if __name__ == "__main__":

@@ -12,14 +12,13 @@ import concurrent.futures
 import datetime as dt
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
-
+from pathlib import Path
 
 ENDPOINTS = {
     "gemini": [("models", "https://generativelanguage.googleapis.com/v1beta/models", "google")],
@@ -35,9 +34,12 @@ ENDPOINTS = {
     "ollama": [("models", "https://ollama.com/api/tags", "public")],
     "pollinations": [("models", "https://gen.pollinations.ai/models?free=true&category=text&agent=false&source=official", "public"),
                      ("key", "https://gen.pollinations.ai/account/key", "bearer")],
-    "routeway": [("models", "https://api.routeway.ai/v1/models", "public")],
-    "kiwi": [],  # Owner/source has not yet confirmed the similarly named service.
-    "agnes": [],
+    "routeway": [("models", "https://api.routeway.ai/v1/models", "public"),
+                 ("balance", "https://api.routeway.ai/v1/account/balance", "bearer")],
+    "kiwi": [("models", "https://api.llm.kiwi/v1/models", "bearer")],
+    # Owner confirmed the service; this conventional catalogue path is still
+    # optional, so a response is not evidence of documented inference entitlement.
+    "agnes": [("models_optional", "https://apihub.agnes-ai.com/v1/models", "bearer")],
     "cohere": [("models", "https://api.cohere.com/v1/models", "bearer")],
     "mistral": [("models", "https://api.mistral.ai/v1/models", "bearer")],
     "aionlabs": [("models", "https://api.aionlabs.ai/v1/models", "public")],
@@ -185,6 +187,12 @@ def probe(provider: str, key: str) -> dict:
                           "questOnly", "questPollenOnly", "valid", "freeOnly", "allowPaid", "remainingPollen", "canGenerate"]
                 status["account_policy_metadata"] = {f: numeric_tree(payload[f]) for f in fields if f in payload}
                 status["response_field_names"] = sorted(k for k in payload if re.fullmatch(r"[A-Za-z_]{1,50}", k))
+        elif label == "balance" and provider == "routeway" and isinstance(body, dict):
+            balance = body.get("balance")
+            valid = type(balance) in (int, float) and not body.get("error")
+            status["auth_proven"] = valid
+            if valid:
+                status["account_policy_metadata"] = {"balance_usd": balance}
         elif label == "token" and isinstance(body, dict):
             active = (body.get("result") or {}).get("status")
             status.update(auth_proven=body.get("success") is True and active == "active",
@@ -209,8 +217,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="opendot-catalogue-bootstrap-") as temporary:
         os.environ["DOT_DATA_DIR"] = temporary
         sys.path.insert(0, str(args.opendot_source.resolve()))
-        from opendot.config import settings
         from opendot import gatekeeper
+        from opendot.config import settings
         settings.DATA_DIR = args.vault_dir.resolve()
         gatekeeper.vault_reset_cache()
         credentials = gatekeeper.vault_all()
