@@ -1,0 +1,33 @@
+{
+  "project": "noosphere",
+  "assets": [
+    {
+      "path": "docs/assets/brand/noosphere-banner-dark.svg",
+      "sha256": "a7076419d91407e38dd1fb6c2497145691349359f1268ed5b997b5a2821c540d"
+    },
+    {
+      "path": "docs/assets/brand/noosphere-logo-dark.svg",
+      "sha256": "be1f86643d1756062bea6a7aba18a5767fe498e4d5ba9840dae2bb87469334bb"
+    },
+    {
+      "path": "docs/assets/brand/noosphere-architecture-dark.svg",
+      "sha256": "9fadb6b18c374bfde675cf551fde92ec5c30042947442dc6ecf9542fda51b038"
+    },
+    {
+      "path": "docs/assets/brand/noosphere-banner-light.svg",
+      "sha256": "7c9405cfe914175a3933d34707e1c7a384297aa7e199e788a88d29c4318ce5ff"
+    },
+    {
+      "path": "docs/assets/brand/noosphere-logo-light.svg",
+      "sha256": "32600db479ce98067d9f6a253f76dd3a21f080c0bb088d5df1ca4d82d6492f0a"
+    },
+    {
+      "path": "docs/assets/brand/noosphere-architecture-light.svg",
+      "sha256": "46ae26994cebfc2da155014745b03036cf8eb270b87ce014c736ae367a2eea3a"
+    },
+    {
+      "path": "docs/assets/brand/noosphere-social.svg",
+      "sha256": "85e6a58a9e054187e71124f895b25687ee2cca00835a0ce617d1fdcd711d03a2"
+    }
+  ]
+}

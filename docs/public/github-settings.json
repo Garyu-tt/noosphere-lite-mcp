@@ -1,0 +1,18 @@
+{
+  "repository": "Garyu-tt/noosphere-lite-mcp",
+  "description": "Persistent graph memory for AI agents through MCP: provenance, staleness tracking, encrypted journals and experimental collective-memory research.",
+  "homepage": "https://github.com/Garyu-tt",
+  "topics": [
+    "mcp",
+    "knowledge-graph",
+    "ai-agents",
+    "memory",
+    "provenance",
+    "python",
+    "noosphere"
+  ],
+  "social_preview": "docs/assets/brand/noosphere-social.svg",
+  "upload_png_sha256": "f377c699ae0b1a8f690c86b0079becd69f79c0375c05ee312d45e6fb38b0592c",
+  "application_status": "prepared; final application recorded in the presentation PR",
+  "visibility": "public"
+}
