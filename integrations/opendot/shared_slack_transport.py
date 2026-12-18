@@ -22,11 +22,13 @@ import dataclasses
 import fcntl
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import os
 import re
 import secrets
+import signal
 import sqlite3
 import stat
 import sys
@@ -37,8 +39,11 @@ from urllib.parse import urlsplit
 NAMESPACE = "shared_slack_transport"
 INBOUND_PATH = "/transport/slack/v1/inbound"
 OUTBOUND_PATH = "/transport/slack/v1/outbound"
+HEALTH_PATH = "/noosphere/slack/health"
+MISSION_PATH = "/transport/noosphere/v1/mission"
 MAX_BODY = 65536
 MAX_RECEIPTS = 100000
+SHUTDOWN_TIMEOUT = 5.0
 PROVIDER_LABELS = {
     "gemini": "Lyra · Gemini", "openrouter": "Aster · OpenRouter",
     "cloudflare": "Cirrus · Cloudflare", "nvidia": "Vega · NVIDIA",
@@ -48,6 +53,16 @@ PROVIDER_LABELS = {
     "pollinations": "Bloom · Pollinations", "routeway": "Compass · Routeway",
     "kiwi": "Koru · Kiwi", "agnes": "Agnes · Planner", "cohere": "Index · Cohere",
     "mistral": "Zephyr · Mistral", "aionlabs": "Aion · AionLabs",
+}
+# Operator-selected bot identities, never supplied by a model or Slack text.
+# Slack still exposes one app/bot principal for mentions and direct messages.
+PROVIDER_ICONS = {
+    "gemini": ":gem:", "openrouter": ":star2:", "cloudflare": ":cloud:",
+    "nvidia": ":zap:", "kilo": ":hammer_and_wrench:", "opentyphoon": ":cyclone:",
+    "requesty": ":satellite:", "sea_lion": ":ocean:", "aihubmix": ":art:",
+    "ollama": ":llama:", "pollinations": ":blossom:", "routeway": ":compass:",
+    "kiwi": ":kiwifruit:", "agnes": ":notebook:", "cohere": ":books:",
+    "mistral": ":wind_blowing_face:", "aionlabs": ":hourglass_flowing_sand:",
 }
 BLOCK_REASONS = {
     "not_configured": "транспорт не настроен",
@@ -196,6 +211,8 @@ class Config:
     max_turns_per_thread: int = 8
     max_text_chars: int = 12000
     watched_files: tuple[tuple[str, str], ...] = dataclasses.field(default=(), repr=False)
+    custom_identities: bool = False
+    mission_credential: bytes = dataclasses.field(default=b"", repr=False)
 
     def fingerprint(self) -> str:
         value = {key: getattr(self, key) for key in (
@@ -221,10 +238,12 @@ def load_config(path: str) -> Config:
     required = {"schema_version", "enabled", "team_id", "channel_ids", "owner_user_ids",
                 "self_user_id", "self_bot_id", "self_app_id", "state_path", "listen_port",
                 "instances", "slack_credentials_file"}
-    optional = {"max_dialog_seconds", "max_hops", "max_turns_per_thread", "max_text_chars"}
+    optional = {"max_dialog_seconds", "max_hops", "max_turns_per_thread", "max_text_chars",
+                "custom_identities", "mission_control_key_file"}
     require(required <= set(data) <= required | optional, "invalid_config_fields")
     require(type(data["schema_version"]) is int and data["schema_version"] == 1
             and type(data["enabled"]) is bool, "invalid_config_version")
+    require(type(data.get("custom_identities", False)) is bool, "invalid_display_setting")
     team = _slack_id(data["team_id"], "T")
     channels, owners = data["channel_ids"], data["owner_user_ids"]
     require(type(channels) is list and len(channels) == 1, "one_test_channel_required")
@@ -273,6 +292,12 @@ def load_config(path: str) -> Config:
     for key, prefix in (("bot_token", "xoxb-"), ("app_token", "xapp-")):
         require(type(tokens[key]) is str and re.fullmatch(prefix + r"[A-Za-z0-9-]{10,8192}",
                                                         tokens[key]), "invalid_slack_credentials")
+    mission_credential = b""
+    if data.get("mission_control_key_file") is not None:
+        mission_credential = _private_bytes(data["mission_control_key_file"], 32)
+        require(len(mission_credential) == 32 and mission_credential not in used_keys,
+                "distinct_32_byte_keys_required")
+        watched.append((data["mission_control_key_file"], hashlib.sha256(mission_credential).hexdigest()))
     return Config(
         data["enabled"], team, channels, owners, own_user,
         _slack_id(data["self_bot_id"], "B"), _slack_id(data["self_app_id"], "A"),
@@ -281,7 +306,8 @@ def load_config(path: str) -> Config:
         _integer(data.get("max_dialog_seconds", 900), 60, 900, "invalid_dialog_limit"),
         _integer(data.get("max_hops", 3), 1, 6, "invalid_hop_limit"),
         _integer(data.get("max_turns_per_thread", 8), 1, 8, "invalid_turn_limit"),
-        _integer(data.get("max_text_chars", 12000), 256, 12000, "invalid_text_limit"), tuple(watched))
+        _integer(data.get("max_text_chars", 12000), 256, 12000, "invalid_text_limit"), tuple(watched),
+        data.get("custom_identities", False), mission_credential)
 
 
 def signature(key: bytes, direction: str, instance: str, timestamp: str, nonce: str,
@@ -352,6 +378,15 @@ class RoutingStore:
                 CREATE TABLE IF NOT EXISTS nonces(
                     instance TEXT NOT NULL, nonce TEXT NOT NULL, timestamp INTEGER NOT NULL,
                     PRIMARY KEY(instance, nonce));
+                CREATE TABLE IF NOT EXISTS mission_scopes(
+                    discussion TEXT PRIMARY KEY, mission_id TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS mission_controls(
+                    id TEXT PRIMARY KEY, content_hash TEXT NOT NULL, status TEXT NOT NULL,
+                    result TEXT NOT NULL DEFAULT '{}');
+                CREATE TABLE IF NOT EXISTS mission_outputs(
+                    id TEXT PRIMARY KEY, discussion TEXT NOT NULL, instance TEXT NOT NULL,
+                    native_message_id TEXT NOT NULL, slack_ts TEXT NOT NULL,
+                    reply_to TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'offered');
             """)
             old = self.db.execute("SELECT v FROM meta WHERE k='scope'").fetchone()
             require(old is None or old[0] == fingerprint, "state_scope_changed")
@@ -361,6 +396,7 @@ class RoutingStore:
             self.db.execute("""UPDATE discussions SET stopped=1, reason='delivery_uncertain'
                 WHERE id IN (SELECT discussion FROM events WHERE status='pending')""")
             self.db.execute("UPDATE events SET status='uncertain' WHERE status='pending'")
+            self.db.execute("UPDATE mission_controls SET status='uncertain' WHERE status='pending'")
         except Exception:
             self.close()
             raise
@@ -416,6 +452,10 @@ class RoutingStore:
         except sqlite3.IntegrityError:
             raise TransportBlocked("nonce_replayed") from None
 
+    def mission(self, did):
+        row = self.db.execute("SELECT mission_id FROM mission_scopes WHERE discussion=?", (did,)).fetchone()
+        return row[0] if row else None
+
 
 def _event_id(kind: str, *parts: str) -> str:
     return kind + ":" + hashlib.sha256("|".join(parts).encode()).hexdigest()
@@ -436,6 +476,9 @@ class SharedSlackTransport:
         self.native, self.slack, self.clock = native, slack, clock
         self.ready_events = {}
         values = {config.bot_token, config.app_token}
+        if config.mission_credential:
+            values.add(config.mission_credential.hex())
+            values.add(base64.b64encode(config.mission_credential).decode())
         for route in config.routes.values():
             if route.credential:
                 values.add(route.credential.hex())
@@ -598,6 +641,7 @@ class SharedSlackTransport:
                 await self._notice(channel, root, "stopped")
                 return {"status": "accepted"}
             require(all(cfg.routes[x].enabled for x in targets), "route_disabled")
+            require(self.store.mission(did) is None, "mission_claim_required")
             with self.store.transaction():
                 scope = self.store.discussion(did)
                 if scope is None:
@@ -718,9 +762,20 @@ class SharedSlackTransport:
             text = self.safe_text(value["text"])
             rendered = PROVIDER_LABELS[value["instance_id"]] + " [OpenDot]\n" + text
             # Slack delivery (including all chunks) must succeed before a peer call.
+            display = {"instance_id": value["instance_id"]} if cfg.custom_identities else {}
             stamp = await self.slack.post(scope["channel"], scope["root"], rendered,
-                guard=lambda: self._dispatch_valid(did, closed_notice=delivery["closed_notice"]))
+                guard=lambda: self._dispatch_valid(did, closed_notice=delivery["closed_notice"]),
+                **display)
             require(type(stamp) is str and TS_RE.fullmatch(stamp), "delivery_uncertain")
+            if value["kind"] == "agent" and self.store.mission(did):
+                # Consultation needs a new authority claim. Never use the
+                # ordinary peer path to bypass a mission's reserved budget.
+                self.store.db.execute("""INSERT OR IGNORE INTO mission_outputs
+                    (id,discussion,instance,native_message_id,slack_ts,reply_to)
+                    VALUES(?,?,?,?,?,?)""", (eid, did, value["instance_id"],
+                    value["native_message_id"], stamp, json.dumps(value["reply_to"])))
+                self.store.finish(eid, "done")
+                return
             if value["kind"] == "agent" and value["hop"] < cfg.max_hops:
                 for target in sorted(value["reply_to"]):
                     route = cfg.routes[target]
@@ -745,6 +800,126 @@ class SharedSlackTransport:
             if scope:
                 with contextlib.suppress(Exception, asyncio.CancelledError):
                     await self._stop_native(scope, _event_id("stop", eid), scope["root"])
+
+    async def mission_control(self, raw, headers):
+        """Fixed operator routing operations; no model client, queue or memory."""
+        cfg = self.config
+        require(cfg.enabled and len(cfg.mission_credential) == 32, "missions_disabled")
+        self._current()
+        nonce, stamp = verify_headers(cfg.mission_credential, "mission-control", "coordinator",
+                                     raw, headers, now=self.clock())
+        value = parse_json(raw)
+        require(set(value) == {"operation", "request_id", "arguments"}
+                and re.fullmatch(r"[a-f0-9]{32}", value["request_id"])
+                and type(value["arguments"]) is dict, "invalid_mission_control")
+        operation, args, rid = value["operation"], value["arguments"], value["request_id"]
+        require(operation in {"open", "dispatch", "outbox", "ack", "stop", "status"},
+                "invalid_mission_control")
+        with self.store.transaction():
+            self.store.nonce("coordinator", nonce, stamp, self.clock())
+            if operation not in {"outbox", "status"}:
+                old = self.store.db.execute("SELECT id FROM mission_controls WHERE id=?", (rid,)).fetchone()
+                require(old is None, "mission_control_already_admitted")
+                require(self.store.db.execute("SELECT COUNT(*) FROM mission_controls").fetchone()[0]
+                        < MAX_RECEIPTS, "transport_receipt_capacity")
+                self.store.db.execute("INSERT INTO mission_controls(id,content_hash,status) VALUES(?,?,'pending')",
+                    (rid, hashlib.sha256(raw).hexdigest()))
+        try:
+            result = await self._mission_operation(operation, args, rid)
+            if operation not in {"outbox", "status"}:
+                self.store.db.execute("UPDATE mission_controls SET status='done',result=? WHERE id=?",
+                                      (json.dumps(result), rid))
+            return result
+        except Exception:
+            self.store.db.execute("UPDATE mission_controls SET status='uncertain' WHERE id=?", (rid,))
+            raise
+
+    async def _mission_operation(self, operation, args, rid):
+        cfg = self.config
+        if operation == "open":
+            require(set(args) == {"mission_id", "owner_user_id", "participants", "title", "expires_at"},
+                    "invalid_mission_control")
+            require(type(args["mission_id"]) is str and re.fullmatch(r"mi_[a-f0-9]{24}", args["mission_id"])
+                    and args["owner_user_id"] in cfg.owner_user_ids, "invalid_mission_control")
+            targets = _roster(args["participants"])
+            require(all(cfg.routes[x].enabled for x in targets), "route_disabled")
+            require(type(args["title"]) is str and 0 < len(args["title"]) <= 500
+                    and type(args["expires_at"]) is int
+                    and self.clock() < args["expires_at"] <= self.clock() + cfg.max_dialog_seconds,
+                    "invalid_mission_control")
+            channel = cfg.channel_ids[0]
+            root = await self.slack.post(channel, None,
+                "[OpenDot · Ноосфера] Автономное обсуждение в пределах поручения владельца.\n"
+                + self.safe_text(args["title"]), guard=self._current)
+            did = discussion_id(cfg.team_id, channel, root)
+            with self.store.transaction():
+                self.store.db.execute("""INSERT INTO discussions
+                    (id,channel,root,owner,participants,expires,ready) VALUES(?,?,?,?,?,?,1)""",
+                    (did, channel, root, args["owner_user_id"], json.dumps(targets), args["expires_at"]))
+                self.store.db.execute("INSERT INTO mission_scopes VALUES(?,?)", (did, args["mission_id"]))
+            return {"discussion_id": did, "thread_ts": root, "channel_id": channel,
+                    "expires_at": args["expires_at"]}
+        if operation == "dispatch":
+            require(set(args) == {"envelope"} and type(args["envelope"]) is dict, "invalid_mission_control")
+            payload = args["envelope"]
+            scope = self.store.discussion(payload.get("discussion_id"))
+            mission = payload.get("mission", {})
+            require(type(mission) is dict and scope is not None and self._live(scope)
+                    and self.store.mission(scope["id"]) == mission.get("mission_id")
+                    and payload.get("kind") == "mission" and payload.get("namespace") == NAMESPACE
+                    and payload.get("schema_version") == 1 and payload.get("team_id") == cfg.team_id
+                    and payload.get("channel_id") == scope["channel"] and payload.get("thread_ts") == scope["root"]
+                    and payload.get("owner_user_id") == scope["owner"]
+                    and payload.get("participants") == scope["participants"]
+                    and payload.get("expires_at") == scope["expires"]
+                    and payload.get("target_instance") in scope["participants"]
+                    and type(payload.get("text")) is str and 0 < len(payload["text"]) <= cfg.max_text_chars,
+                    "mission_scope_mismatch")
+            require(scope["turns"] < cfg.max_turns_per_thread, "turn_limit")
+            self.store.db.execute("UPDATE discussions SET turns=turns+1 WHERE id=?", (scope["id"],))
+            try:
+                require(await self.native.post(cfg.routes[payload["target_instance"]], payload,
+                    guard=lambda: self._dispatch_valid(scope["id"])) == "accepted", "delivery_uncertain")
+            except Exception:
+                self.store.stop(scope["id"], "delivery_uncertain")
+                await self._stop_native(scope, _event_id("stop", rid), scope["root"])
+                raise
+            return {"status": "accepted"}
+        if operation == "outbox":
+            require(set(args) in (set(), {"mission_id"}), "invalid_mission_control")
+            if args:
+                require(type(args["mission_id"]) is str
+                        and re.fullmatch(r"mi_[a-f0-9]{24}", args["mission_id"]),
+                        "invalid_mission_control")
+                # Filter before the bound: unacknowledged historical missions
+                # must not occupy every slot of the current mission's outbox.
+                rows = self.store.db.execute("""SELECT output.* FROM mission_outputs AS output
+                    JOIN mission_scopes AS scope ON scope.discussion=output.discussion
+                    WHERE output.status='offered' AND scope.mission_id=?
+                    ORDER BY output.rowid LIMIT 8""", (args["mission_id"],)).fetchall()
+            else:
+                rows = self.store.db.execute("SELECT * FROM mission_outputs WHERE status='offered' ORDER BY rowid LIMIT 8").fetchall()
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["reply_to"] = json.loads(item["reply_to"])
+                item["scope"] = self.store.discussion(item["discussion"])
+                item["mission_id"] = self.store.mission(item["discussion"])
+                result.append(item)
+            return {"outputs": result}
+        if operation == "ack":
+            require(set(args) == {"output_id"} and type(args["output_id"]) is str, "invalid_mission_control")
+            self.store.db.execute("UPDATE mission_outputs SET status='processed' WHERE id=?", (args["output_id"],))
+            return {"status": "acknowledged"}
+        if operation == "status":
+            require(set(args) == {"discussion_id"}, "invalid_mission_control")
+            return {"scope": self.store.discussion(args["discussion_id"])}
+        require(set(args) == {"discussion_id"}, "invalid_mission_control")
+        scope = self.store.discussion(args["discussion_id"])
+        require(scope is not None and self.store.mission(scope["id"]), "mission_scope_mismatch")
+        self.store.stop(scope["id"], "mission_operator_stop")
+        await self._stop_native(scope, _event_id("stop", rid), scope["root"])
+        return {"status": "stopped"}
 
 
 class NativeClient:
@@ -771,13 +946,19 @@ class NativeClient:
 
 
 class SlackPoster:
-    """Serialised Slack posting. No retries, username/icon override, or model calls."""
+    """Serialised posting; optional fixed bot names/avatars, no retries/model calls."""
 
     def __init__(self, client, *, monotonic=time.monotonic, sleep=asyncio.sleep):
         self.client, self.monotonic, self.sleep = client, monotonic, sleep
         self.lock, self.last_post = asyncio.Lock(), {}
 
-    async def post(self, channel: str, root: str, text: str, *, guard=None) -> str:
+    async def post(self, channel: str, root: str | None, text: str, *, guard=None,
+                   instance_id: str | None = None) -> str:
+        identity = {}
+        if instance_id is not None:
+            require(instance_id in PROVIDER_LABELS, "invalid_display_identity")
+            identity = {"username": PROVIDER_LABELS[instance_id] + " · OpenDot",
+                        "icon_emoji": PROVIDER_ICONS[instance_id]}
         first = None
         # Caller redacts complete text before it reaches this chunker.
         for offset in range(0, len(text), 3800):
@@ -791,7 +972,8 @@ class SlackPoster:
                 try:
                     response = await self.client.chat_postMessage(
                         channel=channel, thread_ts=root, text=text[offset:offset + 3800],
-                        mrkdwn=False, parse="none", unfurl_links=False, unfurl_media=False)
+                        mrkdwn=False, parse="none", unfurl_links=False, unfurl_media=False,
+                        **identity)
                     require(response.get("ok") is True and type(response.get("ts")) is str
                             and TS_RE.fullmatch(response["ts"]), "slack_delivery_uncertain")
                     first = first or response["ts"]
@@ -801,16 +983,21 @@ class SlackPoster:
         return first
 
 
-def build_http_app(engine: SharedSlackTransport, tasks: set):
-    """Only authenticated native output ingress, bound to loopback by serve()."""
+def build_http_app(engine: SharedSlackTransport, tasks: set, *, is_connected=None,
+                   is_stopping=lambda: False):
+    """Authenticated ingress and a credential-free loopback health probe."""
     from aiohttp import web
 
     async def outbound(request):
+        if is_stopping():
+            return web.json_response({"status": "ignored"}, status=503)
         if (request.remote != "127.0.0.1" or request.content_type != "application/json"
                 or request.query_string or len(tasks) >= 32):
             return web.json_response({"status": "ignored"}, status=400)
         try:
             raw = await request.read()
+            if is_stopping():
+                return web.json_response({"status": "ignored"}, status=503)
             delivery = engine.accept_outbound(raw, request.headers)
             if delivery is None:
                 return web.json_response({"status": "ignored"})
@@ -823,9 +1010,115 @@ def build_http_app(engine: SharedSlackTransport, tasks: set):
         except Exception:  # noqa: BLE001 - Untrusted HTTP boundary returns a fixed response only.
             return web.json_response({"status": "ignored"}, status=400)
 
+    async def health(request):
+        if request.remote != "127.0.0.1" or request.query_string:
+            return web.json_response({"ok": False}, status=400)
+        connected = False
+        try:
+            if is_connected is not None:
+                result = is_connected()
+                connected = (await result if inspect.isawaitable(result) else result) is True
+            current = not is_stopping() and engine.config.unchanged()
+        except Exception:  # noqa: BLE001 - Health reports a fixed failure without private exception data.
+            current = False
+        return web.json_response({"ok": current, "connected": connected,
+            "team_id": engine.config.team_id, "channel_id": engine.config.channel_ids[0],
+            "instance_count": len(engine.config.routes)}, status=200 if current else 503)
+
+    async def mission(request):
+        if is_stopping():
+            return web.json_response({"ok": False}, status=503)
+        if (request.remote != "127.0.0.1" or request.content_type != "application/json"
+                or request.query_string):
+            return web.json_response({"ok": False}, status=400)
+        task = asyncio.current_task()
+        tasks.add(task)
+        try:
+            raw = await request.read()
+            if is_stopping():
+                return web.json_response({"ok": False}, status=503)
+            result = await engine.mission_control(raw, request.headers)
+            return web.json_response({"ok": True, "result": result})
+        except Exception:  # noqa: BLE001 - Authenticated operator boundary still returns only fixed errors.
+            return web.json_response({"ok": False, "code": "mission_control_blocked"}, status=400)
+        finally:
+            tasks.discard(task)
+
     app = web.Application(client_max_size=MAX_BODY)
     app.router.add_post(OUTBOUND_PATH, outbound)
+    app.router.add_get(HEALTH_PATH, health)
+    if engine.config.mission_credential:
+        app.router.add_post(MISSION_PATH, mission)
     return app
+
+
+@contextlib.contextmanager
+def _termination_signals(stopping: asyncio.Event):
+    """PID 1 needs an explicit SIGTERM handler, including during SDK startup."""
+    loop, task = asyncio.get_running_loop(), asyncio.current_task()
+    installed = []
+
+    def request_stop():
+        if not stopping.is_set():
+            stopping.set()
+            task.cancel()  # Interrupt an outstanding auth/connect/read, never resend it.
+
+    try:
+        try:
+            for number in (signal.SIGTERM, signal.SIGINT):
+                previous = signal.getsignal(number)
+                loop.add_signal_handler(number, request_stop)
+                installed.append((number, previous))
+        except (NotImplementedError, RuntimeError, ValueError):
+            raise TransportBlocked("signal_handler_unavailable") from None
+        yield
+    finally:
+        for number, previous in reversed(installed):
+            loop.remove_signal_handler(number)
+            signal.signal(number, previous)
+
+
+async def _close_transport(tasks: set, handler, runner, sessions: list) -> bool:
+    """Cancel work and close each resource once; cleanup has a finite deadline."""
+    work = set(tasks)
+    for task in work:
+        task.cancel()
+    if handler is not None:
+        # Disable the SDK's connection monitor before any cleanup await.
+        handler.client.auto_reconnect_enabled = False
+        handler.client.closed = True
+
+    async def close(resource, method):
+        try:
+            await getattr(resource, method)()
+            return True
+        except Exception:  # noqa: BLE001 - Shutdown must not print SDK/request data.
+            return False
+
+    closers = [asyncio.create_task(close(resource, method))
+               for resource, method in (
+                   [(handler, "close_async"), (runner, "cleanup")]
+                   + [(session, "close") for session in sessions]) if resource is not None]
+    work.update(closers)
+    if not work:
+        return True
+
+    def consume_result(task):
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            task.exception()
+
+    for task in work:
+        task.add_done_callback(consume_result)
+    _, pending = await asyncio.wait(work, timeout=SHUTDOWN_TIMEOUT)
+    complete = not pending and all(not task.cancelled() and task.result() is True
+                                   for task in closers)
+    for task in pending:
+        task.cancel()
+    if pending:
+        # Give cooperative SDK cancellation a bounded opportunity to finish.
+        # The service manager also has an independent hard stop timeout.
+        await asyncio.wait(pending, timeout=0.25)
+    return complete
 
 
 async def serve(config: Config) -> None:
@@ -842,48 +1135,68 @@ async def serve(config: Config) -> None:
     quiet.handlers = [logging.NullHandler()]
     quiet.propagate = False
     quiet.setLevel(logging.CRITICAL + 1)
-    store = RoutingStore(config.state_path, config.fingerprint())
-    tasks, runner, handler = set(), None, None
-    try:
-        async with (ClientSession(trust_env=False, timeout=ClientTimeout(total=5)) as native_session,
-                    ClientSession(trust_env=False, timeout=ClientTimeout(total=10)) as slack_session):
-                client = AsyncWebClient(token=config.bot_token, session=slack_session, timeout=10,
-                                        retry_handlers=[], trust_env_in_session=False, logger=quiet)
-                identity = await client.auth_test()
-                require(identity.get("ok") is True and identity.get("team_id") == config.team_id
-                        and identity.get("user_id") == config.self_user_id
-                        and identity.get("bot_id") == config.self_bot_id, "slack_identity_mismatch")
-                engine = SharedSlackTransport(config, store, NativeClient(native_session), SlackPoster(client))
-                app = AsyncApp(client=client, logger=quiet)
+    stopping = asyncio.Event()
+    with _termination_signals(stopping):
+        store = RoutingStore(config.state_path, config.fingerprint())
+        tasks, runner, handler, sessions = set(), None, None, []
+        signalled = False
+        try:
+            native_session = ClientSession(trust_env=False, timeout=ClientTimeout(total=5))
+            sessions.append(native_session)
+            slack_session = ClientSession(trust_env=False, timeout=ClientTimeout(total=10))
+            sessions.append(slack_session)
+            client = AsyncWebClient(token=config.bot_token, session=slack_session, timeout=10,
+                                    retry_handlers=[], trust_env_in_session=False, logger=quiet)
+            identity = await client.auth_test()
+            require(identity.get("ok") is True and identity.get("team_id") == config.team_id
+                    and identity.get("user_id") == config.self_user_id
+                    and identity.get("bot_id") == config.self_bot_id, "slack_identity_mismatch")
+            if config.custom_identities:
+                scopes = {x.strip() for key, value in identity.headers.items()
+                          if key.lower() == "x-oauth-scopes" for x in value.split(",")}
+                require({"chat:write", "chat:write.customize"} <= scopes,
+                        "slack_customize_scope_required")
+            engine = SharedSlackTransport(config, store, NativeClient(native_session), SlackPoster(client))
+            app = AsyncApp(client=client, logger=quiet)
 
-                async def receive(body):
-                    await engine.receive_slack(body)
-
-                app.event("app_mention")(receive)
-                app.event("message")(receive)
-                runner = web.AppRunner(build_http_app(engine, tasks), access_log=None)
-                await runner.setup()
-                await web.TCPSite(runner, "127.0.0.1", config.listen_port).start()
-                handler = AsyncSocketModeHandler(app, config.app_token, logger=quiet, web_client=client)
-                await handler.connect_async()
-                print(json.dumps({"ok": True, "status": "transport_connected",
-                                  "instance_count": len(config.routes), "models_called": False}), flush=True)
+            async def receive(body):
+                if stopping.is_set():
+                    return
+                task = asyncio.current_task()
+                tasks.add(task)
                 try:
-                    await asyncio.Event().wait()
+                    await engine.receive_slack(body)
                 finally:
-                    await handler.close_async()
-                    handler = None
-                    for task in tuple(tasks):
-                        task.cancel()
-                    if tasks:
-                        await asyncio.gather(*tuple(tasks), return_exceptions=True)
-    finally:
-        if handler is not None:
-            with contextlib.suppress(Exception):
-                await handler.close_async()
-        if runner is not None:
-            await runner.cleanup()
-        store.close()
+                    tasks.discard(task)
+
+            app.event("app_mention")(receive)
+            app.event("message")(receive)
+            async def connected():
+                return not stopping.is_set() and handler is not None and await handler.client.is_connected()
+
+            runner = web.AppRunner(build_http_app(engine, tasks, is_connected=connected,
+                                                 is_stopping=stopping.is_set), access_log=None,
+                                   shutdown_timeout=SHUTDOWN_TIMEOUT)
+            await runner.setup()
+            await web.TCPSite(runner, "127.0.0.1", config.listen_port).start()
+            handler = AsyncSocketModeHandler(app, config.app_token, logger=quiet, web_client=client)
+            await handler.connect_async()
+            print(json.dumps({"ok": True, "status": "transport_connected",
+                              "instance_count": len(config.routes), "models_called": False}), flush=True)
+            await stopping.wait()
+        except asyncio.CancelledError:
+            if not stopping.is_set():
+                raise
+            signalled = True
+        finally:
+            stopping.set()  # Repeated signals cannot interrupt cleanup or admit new work.
+            try:
+                complete = await _close_transport(tasks, handler, runner, sessions)
+            finally:
+                store.close()
+        if signalled:
+            print(json.dumps({"ok": True, "status": "transport_stopped",
+                              "cleanup_complete": complete}), flush=True)
 
 
 def main(argv=None) -> int:

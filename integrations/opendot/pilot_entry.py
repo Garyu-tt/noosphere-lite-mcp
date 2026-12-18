@@ -14,7 +14,7 @@ import sys
 import uuid
 
 
-def prepared(provider: str = "openrouter"):
+def prepared(provider: str = "openrouter", *, service_start: bool = False):
     if os.geteuid() == 0:
         raise RuntimeError("unprivileged_execution_required")
     # PrivatePIDs is available in systemd >=257. Some kernels may ignore it;
@@ -24,9 +24,12 @@ def prepared(provider: str = "openrouter"):
     from opendot import gatekeeper
     from opendot.db import db
     from opendot.ext.profiles import get_profile
-    from opendot.llm_policy import CREDENTIAL_ENVS, load_policy
+    from opendot.llm_policy import CREDENTIAL_ENVS, load_policy, load_service_policy
     from opendot.scheduler import heartbeat_enabled
-    policy = load_policy()
+    # A persistent process must be able to stay idle after evidence expires.
+    # Every inference still uses strict load_policy() at the native wire guard.
+    # Starting the service never extends a proof or changes the usage ledger.
+    policy = load_service_policy() if service_start else load_policy()
     if policy is None or len(policy.routes) != 1:
         raise RuntimeError("single_guarded_route_required")
     agents = db.q("SELECT * FROM agents")
@@ -116,7 +119,7 @@ def main():
     parser.add_argument("--port", type=int, default=7891)
     args = parser.parse_args()
     try:
-        agent, profile, route = prepared(args.provider)
+        agent, profile, route = prepared(args.provider, service_start=args.mode == "serve")
         if args.mode == "inspect":
             print(json.dumps({"ok": True, "uid": os.geteuid(), "agents": 1,
                               "provider": route.provider, "model": route.model, "guard_enabled": True,
@@ -127,6 +130,13 @@ def main():
             from opendot.channels.slack import slack as channel
             if channel._test_policy() is None or not channel.configured():
                 raise RuntimeError("slack_installation_required")
+            from pathlib import Path
+            control_path = Path("/config/noosphere-control.json")
+            if control_path.exists():
+                from opendot import noosphere_control
+                from opendot.server import app
+                noosphere_control.configure(control_path)
+                app.include_router(noosphere_control.router)
             from opendot.__main__ import main as opendot_main
             if not 7891 <= args.port <= 7907:
                 raise RuntimeError("lab_port_required")

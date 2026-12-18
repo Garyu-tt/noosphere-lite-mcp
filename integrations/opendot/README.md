@@ -1,11 +1,32 @@
-# OpenDot provider lab for Noosphere
+# OpenDot integration for Noosphere
 
 This integration reuses **thinkwee/OpenDot** as the agent runtime, its LiteLLM
 client, native profiles, SQLite state, personal memory and encrypted vault.
 Each provider has a separate OpenDot instance. YodaBR remains the infrastructure
 gateway, Slack the collaboration space, and Noosphere the shared knowledge store.
-The operator utilities and narrow upstream patch extend those components; they
-do not introduce another agent platform, scheduler or memory service.
+The operator utilities and narrow upstream patch extend those components;
+native OpenDot remains responsible for model execution and durable agent jobs.
+
+## R04: persistent operation
+
+The current extension is described in [R04_ARCHITECTURE.md](R04_ARCHITECTURE.md).
+It adds reviewed boot services, bounded process recovery, metadata-only free-route
+maintenance, native mission/task/competence records, agent-initiated consultations
+and reviewed publication into the existing Noosphere backend. It preserves each
+native instance's identity, vault, memory and history. All model calls continue to
+require exact free-route evidence and the existing conservative shared ledger.
+
+The same Slack app can display the fixed agent names and emoji avatars through
+`chat:write.customize`; the bot user, mentions and direct-message inbox remain
+shared. Source configuration stays opt-in. The sections below are the R02/R03
+historical checkpoints; their temporary runtime leases and lack of boot enablement
+are superseded only for a deployment that explicitly installs and activates R04.
+
+For a clean native checkout, use the full `patches/noosphere-r04.patch` and its
+`patches/series-r04.json` manifest against the pinned upstream commit. Do not apply
+the full R04 patch on top of the full R03 patch. Installation alone does not grant
+production repository access, revive expired account attestations or enable paid
+provider routes.
 
 ## Deployment gate and R02 checkpoint
 

@@ -27,6 +27,14 @@ def unit_name(provider: str) -> str:
     return "noosphere-opendot-lab-r01" if provider == "openrouter" else f"noosphere-opendot-{provider}-r01"
 
 
+def _check_available_port(port: int) -> None:
+    # Match the asyncio TCP listener: a closed connection in TIME_WAIT is not
+    # a live service. SO_REUSEADDR still rejects an active listening socket.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as check:
+        check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        check.bind(("127.0.0.1", port))
+
+
 def runtime_contract(instance: Path, provider: str) -> tuple[dict, dict]:
     """Require an explicit, single activated route; native guard validates its proof again."""
     if provider not in PROVIDERS:
@@ -53,10 +61,15 @@ def runtime_contract(instance: Path, provider: str) -> tuple[dict, dict]:
 
 
 def build_command(root: Path, mode: str, case: str, provider: str = "openrouter", *,
-                  runtime_seconds: int | None = None) -> list[str]:
+                  runtime_seconds: int | None = None,
+                  managed_lifecycle: bool = False) -> list[str]:
     service = unit_name(provider)
     if mode not in {"inspect", "smoke", "serve"} or case not in {"transport", "architecture", "review"}:
         raise ValueError("invalid_mode_or_case")
+    if type(managed_lifecycle) is not bool:
+        raise ValueError("invalid_managed_lifecycle")
+    if managed_lifecycle and (mode != "serve" or runtime_seconds is not None):
+        raise ValueError("managed_lifecycle_serve_only")
     serve_seconds = 1800
     if runtime_seconds is not None:
         if mode != "serve":
@@ -97,8 +110,7 @@ def build_command(root: Path, mode: str, case: str, provider: str = "openrouter"
         raise ValueError("pilot_already_active")
     port = 7891 + PROVIDERS.index(provider)
     if mode == "serve":
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as check:
-            check.bind(("127.0.0.1", port))
+        _check_available_port(port)
     sandbox = root / ("rootfs" if provider == "openrouter" else f"rootfs-{provider}")
     if sandbox.is_symlink() or sandbox.resolve() != sandbox:
         raise ValueError("sandbox_symlink_rejected")
@@ -173,7 +185,8 @@ def build_command(root: Path, mode: str, case: str, provider: str = "openrouter"
         "LockPersonality": "yes", "CapabilityBoundingSet": "", "MemoryMax": "768M",
         "CPUQuota": "50%", "TasksMax": "128", "LimitCORE": "0", "Restart": "no",
         "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
-        "RuntimeMaxSec": str(serve_seconds) if mode == "serve" else "150",
+        "RuntimeMaxSec": ("infinity" if managed_lifecycle else str(serve_seconds))
+                         if mode == "serve" else "150",
         "ReadWritePaths": "/data /budget /tmp /run",
         "BindReadOnlyPaths": " ".join([
             "/usr:/usr", "/etc/ssl/certs:/etc/ssl/certs",
@@ -215,10 +228,14 @@ def main():
     parser.add_argument("--runtime-seconds", type=int, metavar="SECONDS",
                         help="serve only: process lifetime 1..86400 seconds (default: 1800); "
                              "does not extend model proof expiry or budgets")
+    parser.add_argument("--managed-lifecycle", action="store_true",
+                        help="serve only: owned process supervisor controls lifetime; "
+                             "does not change model proofs, budgets, or job recovery")
     args = parser.parse_args()
     try:
         command = build_command(args.staging_root, args.mode, args.case, args.provider,
-                                runtime_seconds=args.runtime_seconds)
+                                runtime_seconds=args.runtime_seconds,
+                                managed_lifecycle=args.managed_lifecycle)
     except Exception:
         print(json.dumps({"ok": False, "status": "sandbox_setup_failed"}))
         raise SystemExit(2) from None

@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "release": "R04",
+  "upstream": "https://github.com/thinkwee/OpenDot",
+  "revision": "13b15c2378a3dcef1cdc63464f3e92eb347bf8d2",
+  "license": "MIT",
+  "patch": "noosphere-r04.patch",
+  "sha256": "84977959de2cdd04bb5004a0d46c6cd80e4084f1cec4c333e7a35769c1cf026c",
+  "application": "Full patch against the pinned original revision; do not stack on the R03 patch.",
+  "scope": "Opt-in native LLM/free-budget guards, authenticated Slack and mission provenance, native KV task/lease/evaluation/knowledge metadata, restricted operator control and availability, and a tools-disabled compact laboratory prompt.",
+  "runtime": "Existing OpenDot threads, messages, durable jobs, KV, memory, profiles and vault; Noosphere-side operator adapters remain in this repository.",
+  "defaults": {
+    "laboratory_opt_in": false,
+    "peer_discussion_enabled": false,
+    "shared_slack_transport_enabled": false,
+    "mission_grants": [],
+    "mission_control_registered": false,
+    "autonomy_enabled": false
+  },
+  "file_count": 20,
+  "files": [
+    {
+      "path": "opendot/channels/base.py",
+      "sha256": "6e1caa7b0cb8b1df1622febf259c8a9e2c94d96ac7fd65def5a18d5d82eb68f8"
+    },
+    {
+      "path": "opendot/channels/slack.py",
+      "sha256": "64d1ac549c819b9bc82215e9b0fdb5db0f7245628e14c9b7921f76978d74e80b"
+    },
+    {
+      "path": "opendot/channels/slack_transport.py",
+      "sha256": "caae41cecf0b5b432cbb62a0658fa97049758d3af0bb05ec9bee2a7098e8c101"
+    },
+    {
+      "path": "opendot/lab_prompt.py",
+      "sha256": "2a41466485be5bb573d1966a4ae06094baa6a234cb997c6e04e24199eee1802f"
+    },
+    {
+      "path": "opendot/llm.py",
+      "sha256": "941248ac1d9bbd30cf3fcb43624f57598d57893b8513dea98b34b08d4533392b"
+    },
+    {
+      "path": "opendot/llm_policy.py",
+      "sha256": "0b6eb3e4424a7a93c56952c1cbafe1f315f53a9ed903f7642d77c956145d1dff"
+    },
+    {
+      "path": "opendot/noosphere.py",
+      "sha256": "f23da110ea8aecf0c8244a9776fbbc4d520f55f60994b2491258890f96debee4"
+    },
+    {
+      "path": "opendot/noosphere_availability.py",
+      "sha256": "8c625470a7b9dca22ae53b6f501d224e1d2a068b242f87271a138bb6067d7fa7"
+    },
+    {
+      "path": "opendot/noosphere_control.py",
+      "sha256": "8bc0929b36f03668b12b3b4b5fe00cd66de4152741112aa93b466cf181349a37"
+    },
+    {
+      "path": "opendot/runtime.py",
+      "sha256": "1e7733f85b2bc06dd836378b88984c6539d8dcd98be1b2550148def70177bb2f"
+    },
+    {
+      "path": "tests/test_lab_prompt.py",
+      "sha256": "b9996707fd27143248bed7182b7d31d2573bc9c9eaa34318ba82fb670b2eec0f"
+    },
+    {
+      "path": "tests/test_llm_policy.py",
+      "sha256": "e204467973168a4032f05a41add91e421eccdcb3745585ae6a84d83dbc102e4c"
+    },
+    {
+      "path": "tests/test_native_provider_wire_capture.py",
+      "sha256": "a1e2941a6386efb7900dfe12ca7f5f73e240d9907b61878bbb77d7b1256b3197"
+    },
+    {
+      "path": "tests/test_noosphere.py",
+      "sha256": "94252c13af11733322a77499b6c442a878aac5c1c56b6328d43cbdb597eee90e"
+    },
+    {
+      "path": "tests/test_noosphere_availability.py",
+      "sha256": "0c8bab8ad99858048f64020cfcaca6e5064e11bdf3ee6894e1900f10c57c6d29"
+    },
+    {
+      "path": "tests/test_noosphere_control.py",
+      "sha256": "6983ec25aebd2b5ff3c8421c041a7dfa00abc538d11ee9fd0aafc1c33f15f398"
+    },
+    {
+      "path": "tests/test_noosphere_mission_ingress.py",
+      "sha256": "39051c81284693d0ed88f596da564d2c6ad211a03fd756af3ff8239d49fd0b53"
+    },
+    {
+      "path": "tests/test_runtime_peer_provenance.py",
+      "sha256": "e79d1c945d126c08f968bd802c962ce78b8f8b5f5431a7ef8a4b77295273a231"
+    },
+    {
+      "path": "tests/test_slack_test_policy.py",
+      "sha256": "70d9af53bb08e1ae555ffb26860f18c636117d8088cdaddea7bb6e1ee47ad366"
+    },
+    {
+      "path": "tests/test_slack_transport.py",
+      "sha256": "a48ff819a040936f0a641026a1a312a0a36c3affff1ce10321a7979468abc86c"
+    }
+  ],
+  "validation": {
+    "local_upstream_commit_verified": true,
+    "clean_pinned_archive_apply": true,
+    "byte_identity_all_patched_files": true,
+    "unrelated_original_files_unchanged": true,
+    "source_only_reverse_apply_restores_original": true,
+    "provider_or_slack_requests_during_packaging": false,
+    "runtime_databases_or_ledgers_touched": false,
+    "test_checkpoint": "Packaging verifies patch application and frozen bytes. Independent offline regression checkpoints and live deployment evidence must be reported separately; repeated or overlapping test runs are not additive.",
+    "test_command": "env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy .venv/bin/python -m pytest -q tests/test_noosphere.py tests/test_noosphere_control.py tests/test_noosphere_availability.py tests/test_noosphere_mission_ingress.py tests/test_llm_policy.py tests/test_native_provider_wire_capture.py tests/test_lab_prompt.py tests/test_slack_transport.py tests/test_slack_test_policy.py tests/test_runtime_peer_provenance.py --junitxml=/tmp/opendot-r04-native-regression.xml"
+  }
+}

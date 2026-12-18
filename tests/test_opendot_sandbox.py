@@ -1,6 +1,8 @@
-"""Exercise deployment boundaries without starting services or contacting providers."""
+"""Synthetic filesystem and loopback TCP checks; no system services or providers."""
+import errno
 import importlib.util
 import json
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -42,14 +44,36 @@ class SandboxTests(unittest.TestCase):
                 "model": "synthetic/model:free", "limits": {"max_output_tokens": 1024}}]}))
         return instance
 
-    def command(self, provider="openrouter", mode="serve", runtime_seconds=None):
+    def command(self, provider="openrouter", mode="serve", runtime_seconds=None,
+                managed_lifecycle=False):
         inactive = subprocess.CompletedProcess([], 3, "inactive\n", "")
         with mock.patch.object(module.os, "geteuid", return_value=0), \
              mock.patch.object(module.os, "chown"), \
              mock.patch.object(module.subprocess, "run", return_value=inactive), \
              mock.patch.object(module.socket, "socket"):
             return module.build_command(self.root, mode, "transport", provider,
-                                        runtime_seconds=runtime_seconds)
+                                        runtime_seconds=runtime_seconds,
+                                        managed_lifecycle=managed_lifecycle)
+
+    def test_explicit_supervised_serve_removes_only_process_expiry(self):
+        original = self.command()
+        managed = self.command(managed_lifecycle=True)
+        self.assertEqual(managed, ["--property=RuntimeMaxSec=infinity"
+                                  if x == "--property=RuntimeMaxSec=1800" else x for x in original])
+        self.assertIn("--property=Restart=no", managed)
+        self.assertEqual(self.budget.read_bytes(), b"existing ledger history")
+
+    def test_supervision_never_extends_smoke_or_combines_with_bounded_override(self):
+        for mode, seconds, managed in (("smoke", None, True), ("inspect", None, True),
+                                       ("serve", 86400, True), ("serve", None, "true")):
+            with self.subTest(mode=mode, seconds=seconds, managed=managed), \
+                 mock.patch.object(module.os, "geteuid") as identity, \
+                 mock.patch.object(module.subprocess, "run") as service, \
+                 self.assertRaises(ValueError):
+                module.build_command(self.root, mode, "transport", runtime_seconds=seconds,
+                                     managed_lifecycle=managed)
+            identity.assert_not_called()
+            service.assert_not_called()
 
     def test_explicit_serve_lifetime_changes_only_runtime_limit(self):
         policy = self.root / "instances/openrouter/config/llm-policy.json"
@@ -101,7 +125,8 @@ class SandboxTests(unittest.TestCase):
              self.assertRaises(SystemExit) as stopped:
             module.main()
         self.assertEqual(stopped.exception.code, 0)
-        build.assert_called_once_with(self.root, "serve", "transport", "kilo", runtime_seconds=86400)
+        build.assert_called_once_with(self.root, "serve", "transport", "kilo", runtime_seconds=86400,
+                                      managed_lifecycle=False)
         run.assert_called_once_with(["synthetic-systemd"], check=False)
 
     def test_native_entry_own_instance_only_and_shared_budget_unchanged(self):
@@ -177,11 +202,56 @@ class SandboxTests(unittest.TestCase):
 
     def test_active_or_unknown_service_status_fails_closed(self):
         for result in (subprocess.CompletedProcess([], 0, "active\n", ""),
+                       subprocess.CompletedProcess([], 0, "activating\n", ""),
+                       subprocess.CompletedProcess([], 0, "reloading\n", ""),
                        subprocess.CompletedProcess([], 1, "", "unavailable")):
             with mock.patch.object(module.os, "geteuid", return_value=0), \
-                 mock.patch.object(module.subprocess, "run", return_value=result):
-                with self.assertRaises(ValueError):
-                    module.build_command(self.root, "serve", "transport", "kilo")
+                 mock.patch.object(module.subprocess, "run", return_value=result), \
+                 mock.patch.object(module, "_check_available_port") as probe, \
+                 self.assertRaises(ValueError):
+                module.build_command(self.root, "serve", "transport", "kilo")
+            probe.assert_not_called()
+
+    def test_tcp_preflight_accepts_time_wait_but_rejects_an_active_listener(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.settimeout(2)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+            with self.assertRaises(OSError) as caught:
+                module._check_available_port(port)
+            self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+                client.settimeout(2)
+                client.connect(("127.0.0.1", port))
+                peer, _ = listener.accept()
+                with peer:
+                    peer.settimeout(2)
+                    peer.shutdown(socket.SHUT_WR)
+                    self.assertEqual(client.recv(1), b"")
+                    client.shutdown(socket.SHUT_WR)
+                    self.assertEqual(peer.recv(1), b"")
+        # The server actively closed this connection. The old plain bind fails
+        # on its real TIME_WAIT socket; the runtime-compatible probe succeeds.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as plain, \
+             self.assertRaises(OSError) as caught:
+            plain.bind(("127.0.0.1", port))
+        self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+        module._check_available_port(port)
+
+    def test_busy_tcp_preflight_precedes_layout_or_ownership_changes(self):
+        inactive = subprocess.CompletedProcess([], 3, "inactive\n", "")
+        with mock.patch.object(module.os, "geteuid", return_value=0), \
+             mock.patch.object(module.subprocess, "run", return_value=inactive), \
+             mock.patch.object(module.os, "chown") as ownership, \
+             mock.patch.object(module, "_check_available_port", side_effect=OSError(errno.EADDRINUSE, "busy")) as probe, \
+             self.assertRaises(OSError):
+            module.build_command(self.root, "serve", "transport", "openrouter")
+        probe.assert_called_once_with(7891)
+        ownership.assert_not_called()
+        self.assertFalse((self.root / "rootfs").exists())
+        self.assertEqual(self.budget.read_bytes(), b"existing ledger history")
 
     def test_wrong_ledger_and_shared_dotenv_are_rejected(self):
         env = self.root / "instances/kilo/config/runtime.env"

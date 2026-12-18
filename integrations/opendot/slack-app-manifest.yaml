@@ -13,6 +13,8 @@ oauth_config:
   scopes:
     bot:
       - chat:write
+      # Fixed OpenDot agent names and emoji avatars through the same app.
+      - chat:write.customize
       - app_mentions:read
       - groups:history
 settings:

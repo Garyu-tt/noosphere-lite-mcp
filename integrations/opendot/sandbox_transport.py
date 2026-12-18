@@ -20,9 +20,22 @@ UID = GID = 65534
 UNIT = "noosphere-opendot-slack-transport-r03"
 
 
-def build_command(root: Path, action: str, *, runtime_seconds: int | None = None) -> list[str]:
+def _check_available_port(port: int) -> None:
+    # Match aiohttp/asyncio's TCP listener without sharing a live listener.
+    # A previous health connection may leave this address in TIME_WAIT.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as check:
+        check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        check.bind(("127.0.0.1", port))
+
+
+def build_command(root: Path, action: str, *, runtime_seconds: int | None = None,
+                  managed_lifecycle: bool = False) -> list[str]:
     if action not in {"check", "serve"}:
         raise ValueError("invalid_action")
+    if type(managed_lifecycle) is not bool:
+        raise ValueError("invalid_managed_lifecycle")
+    if managed_lifecycle and (action != "serve" or runtime_seconds is not None):
+        raise ValueError("managed_lifecycle_serve_only")
     serve_seconds = 1800
     if runtime_seconds is not None:
         if action != "serve":
@@ -49,8 +62,7 @@ def build_command(root: Path, action: str, *, runtime_seconds: int | None = None
             "active", "activating", "reloading"}:
         raise ValueError("transport_active_or_unknown")
     if action == "serve":
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as check:
-            check.bind(("127.0.0.1", port))
+        _check_available_port(port)
     # Native instances using this shared app must not also own Socket Mode.
     for row in config.get("instances", []):
         if row.get("enabled") is not True:
@@ -121,7 +133,9 @@ def build_command(root: Path, action: str, *, runtime_seconds: int | None = None
         "RestrictSUIDSGID": "yes", "LockPersonality": "yes", "CapabilityBoundingSet": "",
         "MemoryMax": "256M", "CPUQuota": "25%", "TasksMax": "64", "LimitCORE": "0",
         "Restart": "no", "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
-        "RuntimeMaxSec": str(serve_seconds) if action == "serve" else "30",
+        "TimeoutStopSec": "15", "KillMode": "control-group", "SendSIGKILL": "yes",
+        "RuntimeMaxSec": ("infinity" if managed_lifecycle else str(serve_seconds))
+                         if action == "serve" else "30",
         "ReadWritePaths": "/data /tmp /run",
         "BindReadOnlyPaths": " ".join([
             "/usr:/usr", "/etc/ssl/certs:/etc/ssl/certs",
@@ -151,9 +165,13 @@ def main():
     parser.add_argument("--runtime-seconds", type=int, metavar="SECONDS",
                         help="serve only: process lifetime 1..86400 seconds (default: 1800); "
                              "does not extend model proof expiry or budgets")
+    parser.add_argument("--managed-lifecycle", action="store_true",
+                        help="serve only: owned process supervisor controls lifetime; "
+                             "does not change model proofs, budgets, or job recovery")
     args = parser.parse_args()
     try:
-        command = build_command(args.staging_root, args.action, runtime_seconds=args.runtime_seconds)
+        command = build_command(args.staging_root, args.action, runtime_seconds=args.runtime_seconds,
+                                managed_lifecycle=args.managed_lifecycle)
     except Exception:
         print(json.dumps({"ok": False, "error": "transport_sandbox_setup_failed"}))
         return 2

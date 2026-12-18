@@ -7,9 +7,12 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import socket
 import sys
 import tempfile
+import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -136,6 +139,7 @@ class ConfigTests(unittest.TestCase):
             lambda x: x["instances"][0].update(blocked_reason="PRIVATE_UNSAFE_TEXT"),
             lambda x: x.update(max_dialog_seconds=901),
             lambda x: x.update(max_turns_per_thread=9),
+            lambda x: x.update(custom_identities="true"),
         ]
         original = copy.deepcopy(self.fx.value)
         for mutation in mutations:
@@ -490,7 +494,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_store_is_transport_only_and_second_process_state_owner_rejected(self):
         await self.start()
         tables = {r[0] for r in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        self.assertEqual(tables, {"meta", "discussions", "events", "nonces"})
+        self.assertEqual(tables, {"meta", "discussions", "events", "nonces",
+                                 "mission_scopes", "mission_outputs", "mission_controls"})
         raw = self.cfg.state_path.read_bytes()
         self.assertNotIn(b"SYNTHETIC_TASK", raw)
         self.assertNotIn(self.cfg.bot_token.encode(), raw)
@@ -550,7 +555,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         tasks = set()
         app = relay.build_http_app(self.engine, tasks)
         routes = list(app.router.routes())
-        self.assertEqual(len(routes), 1)
+        self.assertEqual(len(routes), 3)  # POST output, GET/HEAD non-secret health.
         self.assertEqual(routes[0].method, "POST")
         self.assertEqual(routes[0].resource.canonical, relay.OUTBOUND_PATH)
         response = await routes[0].handler(request)
@@ -564,8 +569,316 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(response.text), {"status": "ignored"})
         self.assertEqual(response.status, 400)
 
+    async def test_health_reports_actual_socket_and_detects_config_change(self):
+        from types import SimpleNamespace
+        connected = False
+        async def socket_state():
+            return connected
+        request = SimpleNamespace(remote="127.0.0.1", query_string="")
+        app = relay.build_http_app(self.engine, set(), is_connected=socket_state)
+        handler = next(r.handler for r in app.router.routes()
+                       if r.method == "GET" and r.resource.canonical == relay.HEALTH_PATH)
+        response = await handler(request)
+        self.assertFalse(json.loads(response.text)["connected"])
+        connected = True
+        response = await handler(request)
+        self.assertEqual(json.loads(response.text), {"ok": True, "connected": True,
+            "team_id": "TTEST123", "channel_id": "CTEST123", "instance_count": 17})
+        self.fx.write("config.json", b'{}')
+        response = await handler(request)
+        self.assertEqual(response.status, 503)
+        self.assertFalse(json.loads(response.text)["ok"])
+        self.assertNotIn(self.cfg.bot_token, response.text)
+        request.remote = "192.0.2.1"
+        self.assertEqual((await handler(request)).status, 400)
+
+    async def test_stopping_rejects_http_work_before_and_after_body_read(self):
+        from types import SimpleNamespace
+        self.engine.config = dataclasses.replace(self.cfg, mission_credential=b"m" * 32)
+        stopping = False
+        async def read_then_stop():
+            nonlocal stopping
+            stopping = True
+            return b'{}'
+        request = SimpleNamespace(remote="127.0.0.1", content_type="application/json",
+                                  query_string="", read=read_then_stop, headers={})
+        tasks = set()
+        app = relay.build_http_app(self.engine, tasks, is_stopping=lambda: stopping)
+        routes = {r.resource.canonical: r.handler for r in app.router.routes()}
+        with (patch.object(self.engine, "accept_outbound") as accept,
+              patch.object(self.engine, "mission_control", new_callable=AsyncMock) as mission):
+            for path in (relay.OUTBOUND_PATH, relay.MISSION_PATH):
+                stopping = False
+                self.assertEqual((await routes[path](request)).status, 503)
+                self.assertEqual((await routes[path](request)).status, 503)
+            self.assertEqual((await routes[relay.HEALTH_PATH](request)).status, 503)
+            accept.assert_not_called()
+            mission.assert_not_called()
+        self.assertEqual(tasks, set())
+        self.assertEqual(self.slack.calls, [])
+        self.assertEqual(self.native.calls, [])
+
+
+class MissionTransportTests(unittest.IsolatedAsyncioTestCase):
+    asyncTearDown = TransportTests.asyncTearDown
+    event = TransportTests.event
+    output = TransportTests.output
+    accept = TransportTests.accept
+
+    async def asyncSetUp(self):
+        await TransportTests.asyncSetUp(self)
+        self.cfg = dataclasses.replace(self.cfg, mission_credential=b"m" * 32)
+        self.engine = relay.SharedSlackTransport(self.cfg, self.store, self.native, self.slack,
+                                                 clock=self.clock)
+
+    async def command(self, operation, arguments, request_id=None, *, key=None):
+        import secrets
+        body = {"operation": operation, "arguments": arguments,
+                "request_id": request_id or secrets.token_hex(16)}
+        raw = relay.encode_json(body)
+        headers = relay.signed_headers(key or self.cfg.mission_credential, "mission-control",
+                                       "coordinator", raw, now=self.now)
+        return await self.engine.mission_control(raw, headers)
+
+    async def open_mission(self):
+        result = await self.command("open", {"mission_id": "mi_" + "a" * 24,
+            "owner_user_id": "UOWNER123", "participants": ["kilo", "openrouter"],
+            "title": "SYNTHETIC freely chosen question", "expires_at": int(self.now)+900})
+        self.did = result["discussion_id"]
+        return self.store.discussion(self.did)
+
+    async def test_mission_output_waits_for_new_authority_claim_including_final_hop(self):
+        scope = await self.open_mission()
+        for hop in (1, 3):
+            value = self.output(scope, message=f"m_mission_{hop}", hop=hop)
+            delivery = self.accept(value)
+            await self.engine.deliver_outbound(delivery)
+        self.assertEqual(self.native.calls, [])
+        out = await self.command("outbox", {})
+        self.assertEqual(len(out["outputs"]), 2)
+        self.assertEqual(out["outputs"][0]["reply_to"], ["kilo"])
+        self.assertFalse(any("text" in row for row in out["outputs"]))
+        self.assertEqual(len(self.slack.calls), 3)  # root + both native outputs
+        await self.command("ack", {"output_id": out["outputs"][0]["id"]})
+        self.assertEqual(len((await self.command("outbox", {}))["outputs"]), 1)
+
+    async def test_mission_owner_followup_cannot_bypass_authority_budget(self):
+        scope = await self.open_mission()
+        result = await self.engine.receive_slack(self.event("openrouter: followup",
+            stamp="1700000000.200000", root=scope["root"]))
+        self.assertEqual(result["status"], "ignored")
+        self.assertEqual(self.native.calls, [])
+        self.assertEqual(self.store.discussion(self.did)["turns"], 0)
+
+    async def test_operator_mutation_is_not_replayed_after_ambiguous_slack_write(self):
+        self.slack.fail = True
+        rid = "c" * 32
+        args = {"mission_id": "mi_" + "a" * 24, "owner_user_id": "UOWNER123",
+                "participants": ["openrouter"], "title": "SYNTHETIC", "expires_at": int(self.now)+900}
+        with self.assertRaises(RuntimeError):
+            await self.command("open", args, request_id=rid)
+        self.slack.fail = False
+        with self.assertRaisesRegex(relay.TransportBlocked, "mission_control_already_admitted"):
+            await self.command("open", args, request_id=rid)
+        self.assertEqual(len(self.slack.calls), 1)
+        self.assertEqual(self.store.db.execute("SELECT status FROM mission_controls WHERE id=?", (rid,)).fetchone()[0], "uncertain")
+
+    async def test_native_key_is_not_mission_operator_authority(self):
+        for args in ({}, {"mission_id": "mi_" + "a" * 24}):
+            with self.subTest(args=args):
+                with self.assertRaisesRegex(relay.TransportBlocked, "invalid_authentication"):
+                    await self.command("outbox", args, key=self.cfg.routes["openrouter"].credential)
+        self.assertEqual(self.native.calls, [])
+        self.assertEqual(self.slack.calls, [])
+
+    async def test_mission_outbox_filters_before_limit_without_consuming_old_outputs(self):
+        scopes = {}
+        for label in ("a", "b", "c"):
+            mid = "mi_" + label * 24
+            opened = await self.command("open", {"mission_id": mid,
+                "owner_user_id": "UOWNER123", "participants": ["kilo", "openrouter"],
+                "title": "SYNTHETIC bounded mission", "expires_at": int(self.now) + 900})
+            scope = self.store.discussion(opened["discussion_id"])
+            scopes[mid] = scope
+            for index in range(5 if label != "c" else 1):
+                delivery = self.accept(self.output(scope, message=f"m_{label}_{index}"))
+                await self.engine.deliver_outbound(delivery)
+        current = "mi_" + "c" * 24
+        before = self.store.db.execute("SELECT id,status FROM mission_outputs ORDER BY rowid").fetchall()
+        legacy = await self.command("outbox", {})
+        self.assertEqual(len(legacy["outputs"]), 8)
+        self.assertNotIn(current, {row["mission_id"] for row in legacy["outputs"]})
+        selected = await self.command("outbox", {"mission_id": current})
+        self.assertEqual(len(selected["outputs"]), 1)
+        row = selected["outputs"][0]
+        self.assertEqual(row["mission_id"], current)
+        self.assertEqual(row["scope"]["id"], scopes[current]["id"])
+        self.assertEqual(row["native_message_id"], "m_c_0")
+        self.assertNotIn("text", row)
+        self.assertEqual(await self.command("outbox", {"mission_id": "mi_" + "d" * 24}),
+                         {"outputs": []})
+        after = self.store.db.execute("SELECT id,status FROM mission_outputs ORDER BY rowid").fetchall()
+        self.assertEqual([tuple(row) for row in before], [tuple(row) for row in after])
+        self.assertEqual(self.native.calls, [])
+
+    async def test_mission_outbox_invalid_filter_rejected(self):
+        invalid = [{"mission_id": value} for value in (
+            None, True, 1, [], {}, "", "mi_" + "a" * 23, "mi_" + "A" * 24,
+            "mi_" + "a" * 25, "mi_" + "a" * 24 + "' OR 1=1 --")]
+        invalid += [{"mission_id": "mi_" + "a" * 24, "limit": 100},
+                    {"mission": "mi_" + "a" * 24}]
+        for args in invalid:
+            with self.subTest(args=args):
+                with self.assertRaisesRegex(relay.TransportBlocked, "^invalid_mission_control$"):
+                    await self.command("outbox", args)
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM mission_outputs").fetchone()[0], 0)
+        self.assertEqual(self.native.calls, [])
+        self.assertEqual(self.slack.calls, [])
+
+    async def test_mission_filter_is_authenticated_and_nonce_cannot_be_replayed(self):
+        body = {"operation": "outbox", "request_id": "e" * 32,
+                "arguments": {"mission_id": "mi_" + "a" * 24}}
+        raw = relay.encode_json(body)
+        headers = relay.signed_headers(self.cfg.mission_credential, "mission-control",
+                                       "coordinator", raw, now=self.now)
+        changed = copy.deepcopy(body)
+        changed["arguments"]["mission_id"] = "mi_" + "b" * 24
+        with self.assertRaisesRegex(relay.TransportBlocked, "invalid_authentication"):
+            await self.engine.mission_control(relay.encode_json(changed), headers)
+        self.assertEqual(await self.engine.mission_control(raw, headers), {"outputs": []})
+        with self.assertRaisesRegex(relay.TransportBlocked, "nonce_replayed"):
+            await self.engine.mission_control(raw, headers)
+        self.assertEqual(self.native.calls, [])
+        self.assertEqual(self.slack.calls, [])
+
+    async def test_mission_dispatch_scope_and_turn_limit_are_separate_from_native_claim(self):
+        scope = await self.open_mission()
+        envelope = self.engine._envelope(scope, "openrouter", kind="mission",
+            event_id="mission:nc_" + "a"*24, message_ts=scope["root"], text="SYNTHETIC")
+        envelope["mission"] = {"mission_id": "mi_" + "a"*24}
+        changed = copy.deepcopy(envelope)
+        changed["owner_user_id"] = "UOTHER123"
+        with self.assertRaisesRegex(relay.TransportBlocked, "mission_scope_mismatch"):
+            await self.command("dispatch", {"envelope": changed})
+        self.assertEqual(self.native.calls, [])
+        result = await self.command("dispatch", {"envelope": envelope})
+        self.assertEqual(result, {"status": "accepted"})
+        self.assertEqual(self.native.calls[0][1]["kind"], "mission")
+        self.store.db.execute("UPDATE discussions SET turns=8 WHERE id=?", (self.did,))
+        with self.assertRaisesRegex(relay.TransportBlocked, "turn_limit"):
+            await self.command("dispatch", {"envelope": envelope})
+        self.assertEqual(len(self.native.calls), 1)
+
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_sigterm_interrupts_startup_and_idle_closes_once_restores_handlers(self):
+        """The subprocess uses the real signal loop/SDK, with all I/O edges denied."""
+        fx = Fixture()
+        try:
+            fx.config()
+            code = textwrap.dedent('''
+                import asyncio, importlib.util, json, os, signal, socket, sys
+                from unittest.mock import AsyncMock, patch
+                from aiohttp import web
+                from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
+                from slack_sdk.web.async_client import AsyncWebClient
+                spec = importlib.util.spec_from_file_location("relay_signal_qa", sys.argv[1])
+                relay = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = relay
+                spec.loader.exec_module(relay)
+                config = relay.load_config(sys.argv[2])
+                before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+                counts = {"connect": 0, "close": 0}
+                real_close = AsyncSocketModeHandler.close_async
+                async def connect(handler):
+                    counts["connect"] += 1
+                    asyncio.get_running_loop().call_soon(os.kill, os.getpid(), signal.SIGTERM)
+                    if sys.argv[3] == "startup":
+                        await asyncio.Event().wait()
+                async def close(handler):
+                    counts["close"] += 1
+                    os.kill(os.getpid(), signal.SIGTERM)  # A second signal must not cancel cleanup.
+                    await real_close(handler)
+                identity = {"ok": True, "team_id": config.team_id,
+                            "user_id": config.self_user_id, "bot_id": config.self_bot_id}
+                with (patch.dict(os.environ, {}, clear=True),
+                      patch.object(relay.os, "geteuid", return_value=os.geteuid() or 65534),
+                      patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")) as network,
+                      patch.object(socket.socket, "bind", side_effect=AssertionError("listener forbidden")) as listener,
+                      patch.object(AsyncWebClient, "auth_test", new_callable=AsyncMock, return_value=identity) as auth,
+                      patch.object(web.TCPSite, "start", new_callable=AsyncMock),
+                      patch.object(AsyncSocketModeHandler, "connect_async", connect),
+                      patch.object(AsyncSocketModeHandler, "close_async", close)):
+                    asyncio.run(relay.serve(config))
+                    auth.assert_awaited_once()
+                    network.assert_not_called()
+                    listener.assert_not_called()
+                assert counts == {"connect": 1, "close": 1}, counts
+                assert all(signal.getsignal(s) == handler for s, handler in before.items())
+                print(json.dumps({"signal_qa": "passed", **counts}))
+            ''')
+            for phase in ("startup", "idle"):
+                with self.subTest(phase=phase):
+                    process = await asyncio.create_subprocess_exec(
+                        sys.executable, "-c", code, str(SCRIPT), str(fx.path), phase,
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                    try:
+                        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=12)
+                    finally:
+                        if process.returncode is None:
+                            process.kill()
+                            await process.wait()
+                    self.assertEqual(process.returncode, 0, stderr.decode())
+                    rows = [json.loads(row) for row in stdout.splitlines()]
+                    self.assertIn({"ok": True, "status": "transport_stopped", "cleanup_complete": True}, rows)
+                    self.assertIn({"signal_qa": "passed", "connect": 1, "close": 1}, rows)
+                    self.assertEqual("transport_connected" in stdout.decode(), phase == "idle")
+                    self.assertNotIn("Unclosed", stderr.decode())
+        finally:
+            fx.close()
+
+    async def test_cleanup_deadline_cancels_hung_close_without_second_attempt(self):
+        from types import SimpleNamespace
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        async def existing_work():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        async def hung_close():
+            await asyncio.Event().wait()
+        work = asyncio.create_task(existing_work())
+        await started.wait()
+        handler = SimpleNamespace(client=SimpleNamespace(auto_reconnect_enabled=True, closed=False),
+                                  close_async=AsyncMock(side_effect=hung_close))
+        runner = SimpleNamespace(cleanup=AsyncMock())
+        sessions = [SimpleNamespace(close=AsyncMock()), SimpleNamespace(close=AsyncMock())]
+        before = time.monotonic()
+        with patch.object(relay, "SHUTDOWN_TIMEOUT", 0.02):
+            self.assertFalse(await relay._close_transport({work}, handler, runner, sessions))
+        self.assertLess(time.monotonic() - before, 0.5)
+        self.assertTrue(cancelled.is_set())
+        self.assertTrue(work.cancelled())
+        self.assertFalse(handler.client.auto_reconnect_enabled)
+        self.assertTrue(handler.client.closed)
+        handler.close_async.assert_awaited_once()
+        runner.cleanup.assert_awaited_once()
+        for session in sessions:
+            session.close.assert_awaited_once()
+
+    async def test_signal_registration_failure_restores_partial_registration(self):
+        loop = asyncio.get_running_loop()
+        previous = signal.getsignal(signal.SIGTERM)
+        with (patch.object(loop, "add_signal_handler", side_effect=[None, RuntimeError("PRIVATE")]),
+              patch.object(loop, "remove_signal_handler") as remove,
+              patch.object(relay.signal, "signal") as restore):
+            with self.assertRaisesRegex(relay.TransportBlocked, "^signal_handler_unavailable$"):
+                with relay._termination_signals(asyncio.Event()):
+                    self.fail("unsupported signal loop must fail before startup")
+            remove.assert_called_once_with(signal.SIGTERM)
+            restore.assert_called_once_with(signal.SIGTERM, previous)
+
     async def test_real_installed_slack_sdk_constructs_in_serve_without_network(self):
         """Exercise production constructors; fake only network/authentication edges."""
         from aiohttp import web
@@ -673,6 +986,24 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             await poster.post("CTEST123", "1700000000.000000", "failed")
         self.assertNotIn("PRIVATE_SDK_ERROR", str(caught.exception))
         self.assertEqual(len(client.calls), 3)
+
+    async def test_custom_identity_is_fixed_bot_alias_not_model_chosen_name(self):
+        class Client:
+            calls = []
+            async def chat_postMessage(self, **kw):
+                self.calls.append(kw)
+                return {"ok": True, "ts": "1700000000.000001"}
+        client = Client()
+        poster = relay.SlackPoster(client)
+        await poster.post("CTEST123", "1700000000.000000", "SYNTHETIC",
+                          instance_id="cloudflare")
+        self.assertEqual(client.calls[0]["username"], "Cirrus · Cloudflare · OpenDot")
+        self.assertEqual(client.calls[0]["icon_emoji"], ":cloud:")
+        self.assertNotIn("icon_url", client.calls[0])
+        with self.assertRaisesRegex(relay.TransportBlocked, "invalid_display_identity"):
+            await poster.post("CTEST123", "1700000000.000000", "SYNTHETIC",
+                              instance_id="Owner")
+        self.assertEqual(len(client.calls), 1)
 
     async def test_serve_rejects_proxy_without_importing_or_connecting_sdk(self):
         fx = Fixture()
