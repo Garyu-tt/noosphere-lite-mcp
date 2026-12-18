@@ -310,6 +310,24 @@ def scenario(name, root):
                 assert world.databases["sea_lion"].q("SELECT id FROM jobs") == []
                 assert world.coordinator.inspect()["counters"]["tokens_reserved"] == 40192
                 return
+            if name == "knowledge_review":
+                row = world.complete(task, "Stable keys bound duplicate effects. [share:Retry design]")
+                world.coordinator.process_output(world.coordinator.inspect(), row)
+                mission = world.coordinator.inspect()
+                proposal_id = world.coordinator.state["proposals"][task["id"]]
+                review_tasks = [t for t in mission["tasks"].values() if t["kind"] == "review"]
+                assert len(review_tasks) == 1 and review_tasks[0]["parent_task_id"] == task["id"]
+                review = review_tasks[0]
+                assert world.coordinator.dispatch(mission, review, [world.availability("openrouter")]) == {"status": "no_eligible_recipient"}
+                assert world.coordinator.dispatch(mission, review, [world.availability("sea_lion")]) == {"status": "accepted"}
+                result = world.complete(review, "The key must be atomically persisted. [review:approve]")
+                world.coordinator.process_output(world.coordinator.inspect(), result)
+                proposal = world.coordinator.inspect()["proposals"][proposal_id]
+                assert proposal["trust"] == "independently_reviewed_proposal"
+                assert proposal["reviews"][0]["reviewer"] == "sea_lion"
+                assert proposal["reviews"][0]["verdict"] == "approve"
+                assert world.coordinator.inspect()["counters"]["model_calls_reserved"] == 2
+                return
             text = ("[task:A new synthetic question]\nPropose a second free-form question."
                     if name == "initiative" else "[to:sea_lion]\nPlease critique this synthetic retry design.")
             row = world.complete(task, text)
@@ -363,6 +381,9 @@ class ActualNativeCoordinationTests(unittest.TestCase):
 
     def test_owner_bootstrap_still_requires_actual_root_timestamp(self):
         self.run_case("owner_reply_bootstrap_rejected")
+
+    def test_shared_proposal_routes_to_independent_native_review(self):
+        self.run_case("knowledge_review")
 
     def test_agent_initiated_new_task_retains_actual_native_source(self):
         self.run_case("initiative")
