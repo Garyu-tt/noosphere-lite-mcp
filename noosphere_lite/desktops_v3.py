@@ -142,7 +142,7 @@ class PersistentDesktops:
             return {"working": d["focus"]}
 
     def view(self, passport, task=None):
-        return self._view(passport, task, persist_pruning=True)
+        return self._view(passport, task, persist_pruning=False)
 
     def _view(self, passport, task, *, persist_pruning):
         with self.vault._lock():
