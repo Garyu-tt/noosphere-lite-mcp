@@ -29,6 +29,27 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(r.view(self.a)["working"],[])
         self.assertEqual(self.v.status()["events"],0)
 
+    def test_view_hides_expiry_without_rewriting_storage(self):
+        for task in (None, "task-a"):
+            with self.subTest(task=task):
+                entry = self.d.remember(self.a, "expires", ttl=1, task=task)["id"]
+                self.d.focus(self.a, [entry], task=task)
+                before = self.d.path.read_bytes()
+                fresh = PersistentDesktops(self.v, lambda: self.now)
+                self.assertEqual(fresh.view(self.a, task=task)["working"], [entry])
+                first_read = fresh.path.read_bytes()
+                self.now += 2
+                expired = fresh.view(self.a, task=task)
+                self.assertEqual(expired["short"], [])
+                self.assertEqual(expired["working"], [])
+                self.assertTrue(first_read == before)
+                self.assertTrue(fresh.path.read_bytes() == before)
+                fresh.remember(self.b, "other agent write", task=task)
+                self.assertNotEqual(fresh.path.read_bytes(), before)
+                self.assertEqual(fresh.view(self.a, task=task)["short"], [])
+                self.assertEqual(fresh.view(self.b, task=task)["short"][0]["text"],
+                                 "other agent write")
+
     def test_rotation_and_revocation(self):
         self.d.remember(self.a,"retained")
         with self.assertRaises(VaultError): self.d.provision("agent-a")
